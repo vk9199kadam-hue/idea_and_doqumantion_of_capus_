@@ -1,0 +1,129 @@
+# =============================================================================
+# VK Organization — VK-AI-INFRASTRUCTURE (Step 1: Infrastructure Foundation)
+# Profiles:
+#   - laptop : Active in Step 1 (Windows Docker Desktop + WSL2 Linux containers)
+#   - nvidia : Documented target for Ubuntu Server + NVIDIA GPU (vLLM added in Step 2)
+# =============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    profiles: ["laptop", "nvidia"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-vk_ai_db}
+      POSTGRES_TEST_DB: ${POSTGRES_TEST_DB:-vk_ai_test}
+      POSTGRES_USER: ${POSTGRES_USER:-vk_postgres_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      VK_DB_MIGRATION_USER: ${VK_DB_MIGRATION_USER:-vk_migrator}
+      VK_DB_MIGRATION_PASSWORD: ${VK_DB_MIGRATION_PASSWORD:?VK_DB_MIGRATION_PASSWORD is required}
+      VK_DB_APP_USER: ${VK_DB_APP_USER:-vk_app_user}
+      VK_DB_APP_PASSWORD: ${VK_DB_APP_PASSWORD:?VK_DB_APP_PASSWORD is required}
+    volumes:
+      - vk_pg_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - control_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    profiles: ["laptop", "nvidia"]
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD"
+    volumes:
+      - vk_redis_data:/data
+    networks:
+      - control_net
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  fastapi:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    profiles: ["laptop", "nvidia"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-VK AI Control Plane}
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      HEALTH_CHECK_TIMEOUT_SECONDS: ${HEALTH_CHECK_TIMEOUT_SECONDS:-2.0}
+      # Restricted runtime credentials ONLY (never pass migration/admin DB creds here)
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-20}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+      DB_POOL_PRE_PING: ${DB_POOL_PRE_PING:-true}
+      REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - edge_net
+      - control_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Future NVIDIA GPU Profile Target (Step 2+ on Ubuntu Server + NVIDIA Toolkit)
+  # Not active or tested in Step 1:
+  #   vllm:
+  #     profiles: ["nvidia"]
+  #     networks: ["gateway_net"]
+  #     deploy:
+  #       resources:
+  #         reservations:
+  #           devices:
+  #             - driver: nvidia
+  #               count: all
+  #               capabilities: [gpu]
+  # ---------------------------------------------------------------------------
+
+networks:
+  edge_net:
+    driver: bridge
+    internal: false
+  control_net:
+    driver: bridge
+    internal: true
+  gateway_net:
+    driver: bridge
+    internal: true
+  monitoring_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  vk_pg_data:
+  vk_redis_data:
