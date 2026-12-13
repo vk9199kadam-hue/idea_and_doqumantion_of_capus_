@@ -1,0 +1,87 @@
+# =============================================================================
+# VK Organization — Track 3B NVIDIA GPU Production Override (HARDWARE-GATED)
+#
+# STATUS: BLOCKED UNTIL STEP 3B.1 HARDWARE AUDIT PASSES ON COLLEGE GPU SERVER.
+# Profile rules:
+#   - Allowed ONLY with `--profile nvidia` (mutually exclusive with laptop
+#     and laptop-demo).
+#   - FastAPI never joins `inference_net` and never contacts vLLM directly.
+#   - `litellm` bridges `gateway_net`, `litellm_db_net`, and `inference_net`.
+#   - `vllm` runs isolated on `inference_net` with read-only weights and zero
+#     host-published ports.
+# =============================================================================
+
+services:
+  fastapi:
+    environment:
+      # Hard-disable demo alias in production even if local .env allowed it
+      ALLOWED_GATEWAY_MODELS: vk-campus-default,vk-campus-fast,vk-campus-reasoning
+
+  litellm:
+    depends_on:
+      litellm_db:
+        condition: service_healthy
+      vllm:
+        condition: service_healthy
+    environment:
+      VLLM_API_KEY: ${VLLM_API_KEY:?VLLM_API_KEY is required for nvidia profile}
+    volumes: !override
+      - ./litellm/config/config.nvidia.yaml:/app/config.nvidia.yaml:ro
+    command: !override ["--config", "/app/config.nvidia.yaml", "--host", "0.0.0.0", "--port", "4000"]
+    networks:
+      - gateway_net
+      - litellm_db_net
+      - inference_net
+
+  vllm:
+    # NOTE: Image tag must be replaced with an immutable @sha256 digest after
+    # Step 3B.1/3B.3 hardware and compatibility verification on the GPU server.
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:qwen4}
+    profiles: ["nvidia"]
+    restart: unless-stopped
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      VLLM_NO_USAGE_STATS: "1"
+      DO_NOT_TRACK: "1"
+    command:
+      - --model
+      - /models/qwen4
+      - --served-model-name
+      - Qwen/Qwen4-35B-A3B
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --api-key
+      - ${VLLM_API_KEY:?VLLM_API_KEY is required for nvidia profile}
+      - --language-model-only
+      - --enable-prefix-caching
+    volumes:
+      - vk_vllm_models:/models:ro
+      - vk_vllm_cache:/root/.cache
+    networks:
+      - inference_net
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 300s
+
+volumes:
+  vk_vllm_models:
+  vk_vllm_cache:

@@ -1,0 +1,53 @@
+# =============================================================================
+# VK Organization — LiteLLM Production GPU Configuration (Track 3B Blueprint)
+# BLOCKED PENDING COLLEGE SERVER HARDWARE AUDIT (Step 3B.1):
+#   - Do NOT activate until Step 3B.1 hardware audit passes and Qwen4 digest
+#     & model revision are verified and pinned.
+#   - Routes ONLY the 3 production campus aliases to internal vLLM.
+#   - vk-demo-qwen35 and vk-test-* are intentionally DISABLED in production.
+# =============================================================================
+
+model_list:
+  - model_name: vk-campus-default
+    litellm_params:
+      model: openai/Qwen/Qwen4-35B-A3B
+      api_base: http://vllm:8000/v1
+      api_key: os.environ/VLLM_API_KEY
+      timeout: 120
+      max_retries: 0
+
+  - model_name: vk-campus-fast
+    litellm_params:
+      model: openai/Qwen/Qwen4-35B-A3B
+      api_base: http://vllm:8000/v1
+      api_key: os.environ/VLLM_API_KEY
+      reasoning_effort: "low"
+      timeout: 120
+      max_retries: 0
+
+  - model_name: vk-campus-reasoning
+    litellm_params:
+      model: openai/Qwen/Qwen4-35B-A3B
+      api_base: http://vllm:8000/v1
+      api_key: os.environ/VLLM_API_KEY
+      reasoning_effort: "high"
+      timeout: 120
+      max_retries: 0
+
+litellm_settings:
+  num_retries: 0
+  request_timeout: 120
+  drop_params: true
+  set_verbose: false
+  fallbacks: []
+  context_window_fallbacks: []
+  content_policy_fallbacks: []
+
+router_settings:
+  num_retries: 0
+  timeout: 120
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  disable_spend_logs: true

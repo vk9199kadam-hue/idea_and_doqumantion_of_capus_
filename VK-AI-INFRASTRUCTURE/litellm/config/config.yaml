@@ -35,6 +35,14 @@ model_list:
       timeout: 45
       max_retries: 0
 
+  # --- Laptop Demo Real-AI Alias (Track 3A: Ollama qwen3.5:2b, Laptop Dev Only) ---
+  - model_name: vk-demo-qwen35
+    litellm_params:
+      model: ollama_chat/qwen3.5:2b
+      api_base: http://ollama:11434
+      timeout: 240
+      max_retries: 0
+
   # --- Deterministic Test-Only Aliases (Allowed ONLY for LITELLM_TEST_KEY) ---
   - model_name: vk-test-success
     litellm_params:

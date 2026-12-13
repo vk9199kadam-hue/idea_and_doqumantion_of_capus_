@@ -1,8 +1,9 @@
 # =============================================================================
-# VK Organization — VK-AI-INFRASTRUCTURE (Step 1: Infrastructure Foundation)
+# VK Organization — VK-AI-INFRASTRUCTURE (Step 1 + Step 2 + Step 3 Base Compose)
 # Profiles:
-#   - laptop : Active in Step 1 (Windows Docker Desktop + WSL2 Linux containers)
-#   - nvidia : Documented target for Ubuntu Server + NVIDIA GPU (vLLM added in Step 2)
+#   - laptop      : Base development profile (mock_llm + FastAPI + Postgres + Redis + LiteLLM)
+#   - laptop-demo : Paired via docker-compose.laptop-demo.yml (Ollama qwen3.5:2b on gateway_net)
+#   - nvidia      : Hardware-gated production GPU profile in docker-compose.nvidia.yml (vLLM on inference_net)
 # =============================================================================
 
 services:
@@ -85,6 +86,7 @@ services:
       LITELLM_WRITE_TIMEOUT_SECONDS: ${LITELLM_WRITE_TIMEOUT_SECONDS:-10.0}
       LITELLM_POOL_TIMEOUT_SECONDS: ${LITELLM_POOL_TIMEOUT_SECONDS:-5.0}
       LITELLM_DEFAULT_MAX_TOKENS: ${LITELLM_DEFAULT_MAX_TOKENS:-1024}
+      ALLOWED_GATEWAY_MODELS: ${ALLOWED_GATEWAY_MODELS:-vk-campus-default,vk-campus-fast,vk-campus-reasoning}
       ENABLE_DEV_GATEWAY_ROUTE: ${ENABLE_DEV_GATEWAY_ROUTE:-false}
     ports:
       - "127.0.0.1:8000:8000"
@@ -178,18 +180,9 @@ services:
       start_period: 5s
 
   # ---------------------------------------------------------------------------
-  # Future NVIDIA GPU Profile Target (Step 3+ on Ubuntu Server + NVIDIA Toolkit)
-  # Not active or tested in Step 2:
-  #   vllm:
-  #     profiles: ["nvidia"]
-  #     networks: ["gateway_net"]
-  #     deploy:
-  #       resources:
-  #         reservations:
-  #           devices:
-  #             - driver: nvidia
-  #               count: all
-  #               capabilities: [gpu]
+  # Track 3B NVIDIA GPU Production Target (Step 3B Hardware-Gated)
+  # Defined separately in docker-compose.nvidia.yml + litellm/config/config.nvidia.yaml
+  # and gated behind ./scripts/start-nvidia.sh + Step 3B.1 server hardware audit.
   # ---------------------------------------------------------------------------
 
 networks:
@@ -200,6 +193,9 @@ networks:
     driver: bridge
     internal: true
   gateway_net:
+    driver: bridge
+    internal: true
+  inference_net:
     driver: bridge
     internal: true
   litellm_db_net:

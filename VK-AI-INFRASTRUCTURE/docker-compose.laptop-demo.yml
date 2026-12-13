@@ -1,0 +1,33 @@
+# =============================================================================
+# VK Organization — Track 3A Laptop Demo Override (Ollama + qwen3.5:2b)
+# Allowed ONLY with --profile laptop (mutually exclusive with nvidia).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.laptop-demo.yml \
+#     --profile laptop --profile laptop-demo up -d --wait
+# =============================================================================
+
+services:
+  ollama:
+    image: ollama/ollama:0.40.22@sha256:d7edb5650ebf7affccf385e66c64dd65c73bb4d49b8d56f9d1250f5873ffcc06
+    profiles: ["laptop-demo"]
+    restart: unless-stopped
+    environment:
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-1}
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-4096}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-10m}
+      OLLAMA_LOAD_TIMEOUT: ${OLLAMA_LOAD_TIMEOUT:-5m}
+    volumes:
+      - vk_ollama_data:/root/.ollama
+    networks:
+      - gateway_net
+    mem_limit: 4608m
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 15s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  vk_ollama_data:
+    name: vk-ai-infrastructure_vk_ollama_data

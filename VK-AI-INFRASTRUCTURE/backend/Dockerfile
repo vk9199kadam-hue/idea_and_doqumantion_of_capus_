@@ -17,6 +17,7 @@ COPY alembic.ini pytest.ini ./
 COPY alembic ./alembic
 COPY app ./app
 COPY tests ./tests
+COPY tests_track3a_live ./tests_track3a_live
 
 RUN chown -R vkapp:vkapp /app
 

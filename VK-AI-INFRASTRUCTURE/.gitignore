@@ -17,6 +17,11 @@ htmlcov/
 .venv/
 venv/
 
+# Model weights, caches, and runtime data (never commit)
+models/
+hf_cache/
+ollama_data/
+
 # OS / Editor
 .DS_Store
 Thumbs.db

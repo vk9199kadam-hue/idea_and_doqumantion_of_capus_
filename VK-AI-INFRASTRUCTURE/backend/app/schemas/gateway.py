@@ -26,6 +26,9 @@ class GatewayChatRequest(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1, le=32768)
     max_completion_tokens: int | None = Field(default=None, ge=1, le=32768)
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None = Field(
+        default=None
+    )
     request_id: str | None = Field(default=None, max_length=128)
     trace_id: str | None = Field(default=None, max_length=128)
 
@@ -38,10 +41,11 @@ class GatewayChatRequest(BaseModel):
 
 
 class GatewayUsage(BaseModel):
-    """Normalized token usage counts."""
+    """Normalized token usage counts (reasoning tokens are never double-counted)."""
 
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    reasoning_tokens: int = 0
     total_tokens: int = 0
 
 
@@ -52,6 +56,7 @@ class GatewayChatResponse(BaseModel):
     model: str
     content: str
     usage: GatewayUsage
+    reasoning_content: str | None = None
 
 
 class GatewayErrorDetail(BaseModel):

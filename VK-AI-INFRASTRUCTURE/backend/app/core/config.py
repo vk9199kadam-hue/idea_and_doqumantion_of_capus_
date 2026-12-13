@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     litellm_write_timeout_seconds: float = 10.0
     litellm_pool_timeout_seconds: float = 5.0
     litellm_default_max_tokens: int = 1024
+    allowed_gateway_models: str = "vk-campus-default,vk-campus-fast,vk-campus-reasoning"
     enable_dev_gateway_route: bool = False
 
     @property
@@ -51,6 +52,17 @@ class Settings(BaseSettings):
             for origin in self.cors_origins.split(",")
             if origin.strip() and origin.strip() != "*"
         ]
+
+    @property
+    def parsed_allowed_gateway_models(self) -> set[str]:
+        """Return explicit gateway model aliases permitted for runtime calls (no wildcards)."""
+        if not self.allowed_gateway_models.strip():
+            return set()
+        return {
+            model.strip()
+            for model in self.allowed_gateway_models.split(",")
+            if model.strip() and model.strip() != "*"
+        }
 
 
 @lru_cache

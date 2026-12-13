@@ -138,6 +138,11 @@ def _map_litellm_http_error(
         or "apiconnectionerror" in err_msg_lower
         or "connection refused" in err_msg_lower
         or "connection reset" in err_msg_lower
+        or "connecterror" in err_msg_lower
+        or "all connection attempts failed" in err_msg_lower
+        or "name or service not known" in err_msg_lower
+        or "temporary failure in name resolution" in err_msg_lower
+        or ("ollamaexception" in err_msg_lower and "not found" in err_msg_lower)
     ):
         return GatewayError(
             status_code=503,
@@ -165,6 +170,16 @@ async def invoke_chat_completion(
     request_id = request.request_id or str(uuid.uuid4())
     trace_id = request.trace_id or request_id
 
+    if api_key_override is None:
+        allowed_models = settings.parsed_allowed_gateway_models
+        if request.model not in allowed_models:
+            raise GatewayError(
+                status_code=400,
+                error_type="invalid_model",
+                message="Requested model alias is invalid or not permitted in this deployment profile.",
+                request_id=request_id,
+            )
+
     gateway_key = (
         api_key_override
         if api_key_override is not None
@@ -186,6 +201,8 @@ async def invoke_chat_completion(
     }
     if request.temperature is not None:
         payload["temperature"] = request.temperature
+    if request.reasoning_effort is not None:
+        payload["reasoning_effort"] = request.reasoning_effort
 
     headers = {
         "Authorization": f"Bearer {gateway_key}",
@@ -260,12 +277,31 @@ async def invoke_chat_completion(
         data = response.json()
         choices = data["choices"]
         first_msg = choices[0]["message"]
-        content = str(first_msg.get("content", ""))
+        content = str(first_msg.get("content") or "")
+        reasoning_raw = first_msg.get("reasoning_content")
+        reasoning_content = str(reasoning_raw) if reasoning_raw is not None else None
         usage_raw = data.get("usage") or {}
+        prompt_tokens = int(usage_raw.get("prompt_tokens") or 0)
+        completion_tokens = int(usage_raw.get("completion_tokens") or 0)
+        details = usage_raw.get("completion_tokens_details") or {}
+        if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
+            reasoning_tokens = int(details["reasoning_tokens"])
+        else:
+            reasoning_tokens = int(usage_raw.get("reasoning_tokens") or 0)
+        reasoning_tokens = max(0, reasoning_tokens)
+        # completion_tokens already includes reasoning_tokens in OpenAI/LiteLLM schemas;
+        # never add reasoning_tokens a second time.
+        raw_total = usage_raw.get("total_tokens")
+        total_tokens = (
+            int(raw_total) if raw_total is not None else (prompt_tokens + completion_tokens)
+        )
+        if total_tokens < prompt_tokens + completion_tokens:
+            total_tokens = prompt_tokens + completion_tokens
         usage = GatewayUsage(
-            prompt_tokens=int(usage_raw.get("prompt_tokens", 0)),
-            completion_tokens=int(usage_raw.get("completion_tokens", 0)),
-            total_tokens=int(usage_raw.get("total_tokens", 0)),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            reasoning_tokens=reasoning_tokens,
+            total_tokens=total_tokens,
         )
         resolved_model = str(data.get("model") or request.model)
     except Exception as exc:
@@ -287,4 +323,5 @@ async def invoke_chat_completion(
         model=resolved_model,
         content=content,
         usage=usage,
+        reasoning_content=reasoning_content,
     )
