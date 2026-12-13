@@ -10,9 +10,15 @@
 
 ---
 
-## 1. Step 3 Objective & Architecture
+## 1. Step 3 Objective, Pluggable Strategy & Architecture
 
-Replace the Step 2 `mock_llm` upstream with a real GPU-accelerated **vLLM** inference engine serving **`Qwen4-35B-A3B`** on the college's NVIDIA GPU server, while preserving `--profile laptop` (`mock_llm`) for GPU-free Windows development and regression testing.
+Replace the Step 2 `mock_llm` upstream with a real GPU-accelerated **vLLM** inference engine on the college's NVIDIA GPU server (`Qwen4-35B-A3B` when hardware passes Step 3.1, or a separately approved GPU-matched model if incompatible), while keeping `--profile laptop` (`mock_llm`) active for GPU-free Windows development and platform progression.
+
+### Pluggable Inference & Parallel Development Strategy (No GPU Bottleneck)
+Because **FastAPI** calls stable VK aliases (`vk-campus-default`, `vk-campus-fast`, `vk-campus-reasoning`) through **LiteLLM**, the rest of the VK Campus AI platform does **not** have to wait for the college GPU server:
+* **Development / Laptop (`mock_llm`):** Simulates OpenAI completions deterministically on Windows Docker Desktop + WSL2 so **Steps 4–8** (Auth, Tier 1/2 Policies, Atomic Quotas, Admin Dashboard, Monitoring) can be built and tested immediately.
+* **Optional Small Demo Model:** Can provide real AI responses locally only after its own compatibility and resource check.
+* **Production (`vLLM` + `Qwen4-35B-A3B` or Compatible Model):** Plugs behind LiteLLM on `inference_net` when the college GPU server is ready and passes Step 3.1—with **zero rewrite** of FastAPI, PostgreSQL, Redis, or the Admin Dashboard.
 
 ```text
 [ Step 1 + Step 2 FastAPI Control Plane ]  (edge_net, control_net, gateway_net)
@@ -28,19 +34,21 @@ Replace the Step 2 `mock_llm` upstream with a real GPU-accelerated **vLLM** infe
 ```
 
 ### Mandatory Step 3 Rules
+* **Explicit GPU Dependency Gate:** Steps 3.1–3.10 cover production inference deployment; GPU-dependent tasks (model selection, `vLLM` deployment, real inference, GPU benchmarking) **must wait** until the college hardware passes Step 3.1. Meanwhile, **Steps 4–8 proceed independently** on `--profile laptop` (`mock_llm`). Never claim production Qwen deployment is complete until tested on the actual college server.
 * **Zero FastAPI Gateway Rewrite:** `backend/app/services/llm_gateway.py` continues calling `LITELLM_BASE_URL` with VK model aliases (`vk-campus-default`, `vk-campus-fast`, `vk-campus-reasoning`).
-* **Strict `inference_net` Isolation (No LiteLLM Bypass):** `vLLM` attaches **only** to the new `inference_net` (`internal: true`). `FastAPI` never attaches to `inference_net` and cannot reach `vLLM` directly—`LiteLLM` is the exclusive inference gateway.
+* **Strict `inference_net` Isolation (No LiteLLM Bypass):** `vLLM` attaches **only** to `inference_net` (`internal: true`). `FastAPI` never attaches to `inference_net` and cannot reach `vLLM` directly. `LiteLLM` attaches to `inference_net` **only** in NVIDIA mode (never in laptop mode).
 * **API-Level Protection Between LiteLLM & vLLM:** `vLLM` requires an internal `--api-key` (`VLLM_INTERNAL_API_KEY`) supplied only by `LiteLLM`.
-* **Mutually Exclusive Profiles:** `start-laptop.sh` and `start-nvidia.sh` (or dedicated override files) explicitly validate and reject activating `laptop` and `nvidia` simultaneously.
+* **Mutually Exclusive Profiles (Compose Override / Selection):** Use Compose override files (`docker-compose.laptop.yml` vs `docker-compose.nvidia.yml`) or validated startup scripts so `laptop` and `nvidia` can never run together.
+* **Model Selection Safeguards:** Never auto-select BF16 or FP8, never assume quantization kernel support, verify exact revision + `vLLM` digest + MTP files, and **stop + propose separately** if `Qwen4` is incompatible (never silently switch models).
 * **Text-Only Scope in V1.0 Step 3:** Explicitly configure the official Qwen4/vLLM recipe's **`text_only` configuration** (disabling the vision/multimodal encoder rather than merely restricting API payloads)—do **not** enable image/video multimodal pipelines in Step 3.
-* **No Weights Baked Into Images:** `Qwen/Qwen4-35B-A3B` weights live on persistent host storage and are bind-mounted **read-only (`:ro`)** into the `vllm` container.
+* **No Weights Baked Into Images:** Model weights live on persistent host storage and are bind-mounted **read-only (`:ro`)** into the `vllm` container.
 * **Verified Offline Runtime:** `vLLM` runs on `inference_net` (`internal: true`) with `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `VLLM_NO_USAGE_STATS=1`, verified by live network/DNS isolation tests.
 
 ---
 
 ## 2. Step 3 Implementation Scope (10 Tasks)
 
-1. **Step 3.1 — Strict GPU & Model Compatibility Gate:** Evaluate GPU architecture and compute capability (Hopper/Blackwell day-one support; do **not** assume H100 80 GB, A100 80 GB, or L40S 48 GB are interchangeable), GPU VRAM, **system RAM** (host N-gram table alone requires `~41 GB` for BF16 or `~20.5 GB` for FP8, plus runtime headroom), NVMe capacity/throughput, GPU-to-host bandwidth, and FlashInfer/NVFP4/quantization kernel support before selecting the checkpoint (`Qwen/Qwen4-35B-A3B` BF16 = `72.7 GB` GPU weights vs. `Qwen/Qwen4-35B-A3B-FP8` FP8 = `39.7 GB` GPU weights).
+1. **Step 3.1 — Strict GPU & Model Compatibility Gate:** Evaluate GPU count, VRAM per GPU and total VRAM, GPU architecture/compute capability (Hopper/Blackwell day-one support; do **not** assume H100 80 GB, A100 80 GB, or L40S 48 GB are interchangeable), PCIe bandwidth & NVLink availability, multi-GPU tensor-parallel compatibility, **host RAM available after reserving memory for OS and other services** (N-gram table alone requires `~41 GB` BF16 or `~20.5 GB` FP8), NVMe free space + read/write throughput + download staging space, and FlashInfer/NVFP4/quantization kernel support before selecting the checkpoint (`Qwen/Qwen4-35B-A3B` BF16 = `72.7 GB` vs. `Qwen/Qwen4-35B-A3B-FP8` FP8 = `39.7 GB`).
 2. **Step 3.2 — Pin Qwen4-Compatible `vLLM` Image & Dependencies:** Select and pin the official Qwen4-compatible release (`vLLM 0.36.0+ nightly` / `vllm/vllm-openai:qwen4@sha256:<verified-digest>`)—do **not** blindly pin an older generic stable vLLM image. Verify FlashInfer/NVFP4 requirements against the college GPU driver.
 3. **Step 3.3 — Pin & Download Exact Model Revision (`scripts/download-model.sh`):** Download an **exact pinned HuggingFace commit/revision** of the selected repository (`Qwen/Qwen4-35B-A3B` or `Qwen/Qwen4-35B-A3B-FP8`, never an unspecified `main`), including file manifest, checksums, tokenizer, config, main weights, and required MTP files into persistent NVMe storage (`VK_MODEL_STORAGE_PATH`).
 4. **Step 3.4 — Docker Compose `--profile nvidia` & `inference_net` Isolation:** Add `vllm` under `profiles: ["nvidia"]` attached **only** to `inference_net` (`internal: true`), with GPU reservation, `--shm-size`, `:ro` model mount, `--served-model-name qwen4-35b-a3b`, official **`text_only`** configuration, `--api-key ${VLLM_INTERNAL_API_KEY}`, zero host ports, and `/health` check. Enforce mutually exclusive `laptop`/`nvidia` startup validation.
@@ -59,8 +67,8 @@ Before pinning `docker-compose.yml` for `--profile nvidia`, verify and record th
 
 | Parameter | To Verify on College GPU Server |
 | :--- | :--- |
-| **GPU Architecture & VRAM** | Verify compute capability (Hopper/Blackwell support; e.g., H200 141 GB BF16 example) — do not assume H100/A100/L40S fit without proving recipe |
-| **Host System RAM & NVMe** | Verify host RAM (`~41 GB` BF16 / `~20.5 GB` FP8 for N-gram table + runtime headroom) + NVMe capacity/throughput + GPU-to-host bandwidth |
+| **GPU Architecture, Count & VRAM** | GPU count, VRAM per GPU & total VRAM, compute capability (Hopper/Blackwell), PCIe/NVLink & tensor-parallel support |
+| **Host System RAM & NVMe** | Host RAM available **after OS/service reservation** (`~41 GB` BF16 / `~20.5 GB` FP8 N-gram + headroom) + NVMe space, R/W throughput & staging |
 | **NVIDIA Driver & CUDA** | Driver version + `nvidia-container-toolkit` runtime test |
 | **vLLM Container Image** | `vllm/vllm-openai:qwen4@sha256:<digest>` (`vLLM 0.36.0+ nightly`, FlashInfer/NVFP4 verified) |
 | **Qwen4 Model & Pinned Revision** | `Qwen/Qwen4-35B-A3B` (BF16: `72.7 GB`) or `Qwen/Qwen4-35B-A3B-FP8` (FP8: `39.7 GB`) + exact HF commit hash + checksums + MTP files |
@@ -72,16 +80,28 @@ Before pinning `docker-compose.yml` for `--profile nvidia`, verify and record th
 
 ---
 
-## 4. Docker Compose & Network Design (`--profile nvidia`)
+## 4. Docker Compose & Network Design (Laptop vs. NVIDIA Separation)
 
-| Service | Profile(s) | Attached Networks | Host Ports | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `vllm` | `nvidia` | `inference_net` (`internal: true`) | **None** | Mounts `${VK_MODEL_STORAGE_PATH}:/models:ro`; `--served-model-name qwen4-35b-a3b`; `--api-key`; unreachable from FastAPI |
-| `mock_llm` | `laptop` | `gateway_net` (`internal: true`) | **None** | Unchanged; used on Windows laptop without GPU |
-| `litellm` | `laptop`, `nvidia` | `gateway_net`, `litellm_db_net`, `inference_net` | **None** | Exclusive inference gateway; loads `config.yaml` (laptop) or `config.nvidia.yaml` (nvidia) |
-| `litellm_db` | `laptop`, `nvidia` | `litellm_db_net` | **None** | Unchanged |
-| `fastapi` | `laptop`, `nvidia` | `edge_net`, `control_net`, `gateway_net` | `127.0.0.1:8000` | Unchanged until Nginx is added in a later step |
-| `postgres`, `redis` | `laptop`, `nvidia` | `control_net` | **None** | Unchanged |
+Use Compose override files (`docker-compose.laptop.yml` vs `docker-compose.nvidia.yml`) or equivalent validated selection so `LiteLLM` **never** attaches to `inference_net` in `laptop` mode:
+
+| Component | Laptop Profile (`mock_llm`) | NVIDIA Profile (`vLLM`) | Host Ports |
+| :--- | :--- | :--- | :--- |
+| `FastAPI` | `edge_net`, `control_net`, `gateway_net` | `edge_net`, `control_net`, `gateway_net` | `127.0.0.1:8000` |
+| `LiteLLM` | `gateway_net`, `litellm_db_net` | `gateway_net`, `litellm_db_net`, `inference_net` | **None** |
+| `mock_llm` | `gateway_net` | **Disabled** | **None** |
+| `vLLM` | **Disabled** | `inference_net` (`internal: true`) | **None** |
+| `litellm_db` | `litellm_db_net` | `litellm_db_net` | **None** |
+| `postgres`, `redis` | `control_net` | `control_net` | **None** |
+
+### Development vs. Production Validation Matrix
+| Test Category | Laptop Mock (`mock_llm`) | College GPU (`vLLM` + `Qwen4`) |
+| :--- | :--- | :--- |
+| API integration & error normalization | **Yes** | **Yes** |
+| Authentication & quotas (Steps 4–6) | **Yes** | **Yes** |
+| Gateway routing (`vk-campus-*`) | **Yes** | **Yes** |
+| Dashboard integration (Step 7) | **Yes** | **Yes** |
+| Real AI responses | **No (simulated)** | **Yes** |
+| `Qwen4` inference & GPU VRAM/perf benchmarks | **No** | **Yes** |
 
 ---
 
