@@ -77,11 +77,21 @@ services:
       DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
       DB_POOL_PRE_PING: ${DB_POOL_PRE_PING:-true}
       REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
+      # Step 2: LiteLLM internal gateway client (never pass LITELLM_ADMIN_KEY or LITELLM_TEST_KEY)
+      LITELLM_BASE_URL: ${LITELLM_BASE_URL:-http://litellm:4000}
+      LITELLM_GATEWAY_KEY: ${LITELLM_GATEWAY_KEY:-}
+      LITELLM_CONNECT_TIMEOUT_SECONDS: ${LITELLM_CONNECT_TIMEOUT_SECONDS:-5.0}
+      LITELLM_READ_TIMEOUT_SECONDS: ${LITELLM_READ_TIMEOUT_SECONDS:-60.0}
+      LITELLM_WRITE_TIMEOUT_SECONDS: ${LITELLM_WRITE_TIMEOUT_SECONDS:-10.0}
+      LITELLM_POOL_TIMEOUT_SECONDS: ${LITELLM_POOL_TIMEOUT_SECONDS:-5.0}
+      LITELLM_DEFAULT_MAX_TOKENS: ${LITELLM_DEFAULT_MAX_TOKENS:-1024}
+      ENABLE_DEV_GATEWAY_ROUTE: ${ENABLE_DEV_GATEWAY_ROUTE:-false}
     ports:
       - "127.0.0.1:8000:8000"
     networks:
       - edge_net
       - control_net
+      - gateway_net
     healthcheck:
       test:
         [
@@ -95,9 +105,81 @@ services:
       retries: 3
       start_period: 10s
 
+  litellm_db:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    profiles: ["laptop", "nvidia"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${LITELLM_DB_NAME:-litellm_db}
+      POSTGRES_USER: ${LITELLM_DB_USER:-litellm_user}
+      POSTGRES_PASSWORD: ${LITELLM_DB_PASSWORD:?LITELLM_DB_PASSWORD is required}
+    volumes:
+      - vk_litellm_pg_data:/var/lib/postgresql/data
+    networks:
+      - litellm_db_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable@sha256:81d3e9bd0f7f2009b8da0fcf2c047f8b83b1dabbd040e62db613cb43ea597bed
+    profiles: ["laptop", "nvidia"]
+    restart: unless-stopped
+    depends_on:
+      litellm_db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${LITELLM_DATABASE_URL:?LITELLM_DATABASE_URL is required}
+      LITELLM_MASTER_KEY: ${LITELLM_ADMIN_KEY:?LITELLM_ADMIN_KEY is required}
+      LITELLM_TELEMETRY: "False"
+      DO_NOT_TRACK: "1"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    volumes:
+      - ./litellm/config/config.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml", "--host", "0.0.0.0", "--port", "4000"]
+    networks:
+      - gateway_net
+      - litellm_db_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/readiness', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+
+  mock_llm:
+    build:
+      context: ./mock_llm
+      dockerfile: Dockerfile
+    profiles: ["laptop"]
+    restart: unless-stopped
+    networks:
+      - gateway_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
   # ---------------------------------------------------------------------------
-  # Future NVIDIA GPU Profile Target (Step 2+ on Ubuntu Server + NVIDIA Toolkit)
-  # Not active or tested in Step 1:
+  # Future NVIDIA GPU Profile Target (Step 3+ on Ubuntu Server + NVIDIA Toolkit)
+  # Not active or tested in Step 2:
   #   vllm:
   #     profiles: ["nvidia"]
   #     networks: ["gateway_net"]
@@ -120,6 +202,9 @@ networks:
   gateway_net:
     driver: bridge
     internal: true
+  litellm_db_net:
+    driver: bridge
+    internal: true
   monitoring_net:
     driver: bridge
     internal: true
@@ -127,3 +212,4 @@ networks:
 volumes:
   vk_pg_data:
   vk_redis_data:
+  vk_litellm_pg_data:

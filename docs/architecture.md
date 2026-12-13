@@ -1,24 +1,31 @@
-# V1.0 Architecture & Step 1 Boundary
+# V1.0 Architecture & Step 1–2 Boundary
 
 ## Network Segmentation
 
-All four V1.0 Docker networks are defined from Day 1 in `docker-compose.yml`:
+All five V1.0 Step 2 Docker networks are defined in `docker-compose.yml`:
 
-| Network | `internal` | Step 1 Services | Future V1.0 Target Services |
+| Network | `internal` | Active Services (Step 2) | Future V1.0 Target Services |
 | :--- | :--- | :--- | :--- |
 | `edge_net` | `false` | `fastapi` | `nginx`, `dashboard`, `grafana`, `fastapi_metrics_bridge` |
 | `control_net` | `true` | `fastapi`, `postgres`, `redis` | `postgres_exporter`, `redis_exporter` |
-| `gateway_net` | `true` | *(reserved)* | `fastapi`, `litellm`, `vllm`, `vllm_metrics_bridge` |
+| `gateway_net` | `true` | `fastapi`, `litellm`, `mock_llm` | `vllm` (replaces `mock_llm` in Step 3), `vllm_metrics_bridge` |
+| `litellm_db_net` | `true` | `litellm`, `litellm_db` | *(isolated LiteLLM virtual-key store)* |
 | `monitoring_net` | `true` | *(reserved)* | `prometheus`, `grafana`, `dcgm_exporter`, exporters/bridges |
 
-## Credential & Privilege Isolation
+## Credential & Database Isolation
 
-1. **PostgreSQL Bootstrap (`POSTGRES_USER`):** Runs only inside the `postgres` container for first-boot initialization (`database/init/01-init-app-user.sh`).
-2. **Migration & Test Role (`VK_DB_MIGRATION_USER`):** Non-superuser owner of `vk_ai_db` and disposable `vk_ai_test` schemas. Passed explicitly via `MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL` only when running Alembic or pytest—never stored in the running `fastapi` container environment.
-3. **Runtime App Role (`VK_DB_APP_USER`):** Least-privilege non-superuser role with `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on application tables only (zero DDL privileges).
+1. **VK Control Plane DB (`vk_ai_db` on `control_net`):**
+   * `vk_postgres_admin`: Bootstrap only inside `postgres`.
+   * `vk_migrator`: Non-superuser owner of `vk_ai_db` and isolated `vk_ai_test`.
+   * `vk_app_user`: Least-privilege DML-only runtime role (`SELECT, INSERT, UPDATE, DELETE` on `vk_ai_db` only).
+2. **LiteLLM Gateway DB (`litellm_db` on `litellm_db_net`):**
+   * Dedicated `postgres:16-alpine` instance and `litellm_user` role. Zero access to `control_net` or `vk_ai_db`.
+3. **Virtual Keys:**
+   * `LITELLM_ADMIN_KEY`: Held only by `litellm` and provisioning scripts.
+   * `LITELLM_GATEWAY_KEY`: Held by `fastapi` runtime; allowlisted strictly for `vk-campus-default`, `vk-campus-fast`, `vk-campus-reasoning`.
+   * `LITELLM_TEST_KEY`: Passed only during `pytest` runs; allowlisted strictly for `vk-test-*` test aliases.
 
 ## Health Probes
 
-* `GET /health/live`: Process liveness (`200 OK`).
-* `GET /health/ready`: Concurrent `SELECT 1` (PostgreSQL) and `PING` (Redis) within `HEALTH_CHECK_TIMEOUT_SECONDS` (default `2.0`s). Returns `200 OK` when both succeed, or `503 Service Unavailable` otherwise.
-* `GET /health`: Non-failing diagnostic summary (`healthy` / `degraded`). No credentials or DSNs are ever included in responses or logs.
+* **FastAPI:** `GET /health/live`, `GET /health/ready`, `GET /health`.
+* **LiteLLM:** `GET /health/liveliness` (unauthenticated liveness) and `GET /health/readiness` (unauthenticated readiness checking `litellm_db`).
