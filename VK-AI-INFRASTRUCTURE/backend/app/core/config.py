@@ -31,6 +31,16 @@ class Settings(BaseSettings):
 
     redis_url: SecretStr
 
+    # Step 2: Internal LiteLLM AI Gateway client
+    litellm_base_url: str = "http://litellm:4000"
+    litellm_gateway_key: SecretStr = SecretStr("")
+    litellm_connect_timeout_seconds: float = 5.0
+    litellm_read_timeout_seconds: float = 60.0
+    litellm_write_timeout_seconds: float = 10.0
+    litellm_pool_timeout_seconds: float = 5.0
+    litellm_default_max_tokens: int = 1024
+    enable_dev_gateway_route: bool = False
+
     @property
     def parsed_cors_origins(self) -> list[str]:
         """Return explicit CORS origins, excluding wildcards."""

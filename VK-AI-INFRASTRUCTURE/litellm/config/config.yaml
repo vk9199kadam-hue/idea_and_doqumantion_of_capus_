@@ -1,0 +1,95 @@
+# =============================================================================
+# VK Organization — LiteLLM AI Gateway Configuration (Step 2)
+# - Routes campus aliases to deterministic mock_llm on gateway_net
+# - Explicit no-fallback and zero-retry policy
+# - Offline-first: telemetry disabled
+# =============================================================================
+
+model_list:
+  # --- Campus Production Aliases (Allowed for LITELLM_GATEWAY_KEY) ---
+  - model_name: vk-campus-default
+    litellm_params:
+      model: openai/vk-campus-default
+      api_base: http://mock_llm:8001/v1
+      api_key: mock-internal-key
+      timeout: 45
+      max_retries: 0
+      # Step 3 vLLM Handoff (replace mock_llm target above with):
+      # model: openai/Qwen/Qwen4-35B-A3B
+      # api_base: http://vllm:8000/v1
+      # api_key: EMPTY
+
+  - model_name: vk-campus-fast
+    litellm_params:
+      model: openai/vk-campus-fast
+      api_base: http://mock_llm:8001/v1
+      api_key: mock-internal-key
+      timeout: 45
+      max_retries: 0
+
+  - model_name: vk-campus-reasoning
+    litellm_params:
+      model: openai/vk-campus-reasoning
+      api_base: http://mock_llm:8001/v1
+      api_key: mock-internal-key
+      timeout: 45
+      max_retries: 0
+
+  # --- Deterministic Test-Only Aliases (Allowed ONLY for LITELLM_TEST_KEY) ---
+  - model_name: vk-test-success
+    litellm_params:
+      model: openai/vk-test-success
+      api_base: http://mock_llm:8001/v1
+      api_key: mock-internal-key
+      timeout: 45
+      max_retries: 0
+
+  - model_name: vk-test-timeout
+    litellm_params:
+      model: openai/vk-test-timeout
+      api_base: http://mock_llm:8001/v1
+      api_key: mock-internal-key
+      timeout: 45
+      max_retries: 0
+
+  - model_name: vk-test-unavailable
+    litellm_params:
+      model: openai/vk-test-unavailable
+      api_base: http://mock_llm:8001/v1
+      api_key: mock-internal-key
+      timeout: 45
+      max_retries: 0
+
+  - model_name: vk-test-conn-refused
+    litellm_params:
+      model: openai/vk-test-conn-refused
+      api_base: http://mock_llm:9999/v1
+      api_key: mock-internal-key
+      timeout: 45
+      max_retries: 0
+
+  - model_name: vk-test-malformed
+    litellm_params:
+      model: openai/vk-test-malformed
+      api_base: http://mock_llm:8001/v1
+      api_key: mock-internal-key
+      timeout: 45
+      max_retries: 0
+
+litellm_settings:
+  num_retries: 0
+  request_timeout: 45
+  drop_params: true
+  set_verbose: false
+  fallbacks: []
+  context_window_fallbacks: []
+  content_policy_fallbacks: []
+
+router_settings:
+  num_retries: 0
+  timeout: 45
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  disable_spend_logs: true

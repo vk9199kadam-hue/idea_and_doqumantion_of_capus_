@@ -14,3 +14,11 @@
 * Inspect container statuses: `docker compose --profile laptop ps`.
 * Inspect logs: `docker compose --profile laptop logs postgres redis fastapi`.
 * Once `postgres` or `redis` recovers, `/health/ready` automatically returns `200 OK` without restarting `fastapi`.
+
+## 5. `litellm` Takes Longer on First-Ever Boot
+* On a brand-new `vk_litellm_pg_data` volume, LiteLLM applies 269 initial Prisma migrations into `litellm_db`. `docker-compose.yml` configures `start_period: 180s` to accommodate first-boot initialization; subsequent restarts start in seconds.
+
+## 6. LiteLLM Gateway Returns `401` or `403`
+* `401`: Re-run `./scripts/provision-litellm-keys.sh` and restart `fastapi` (`docker compose --profile laptop up -d fastapi`) so `LITELLM_GATEWAY_KEY` is populated.
+* `403 key_model_access_denied`: Expected when `LITELLM_GATEWAY_KEY` attempts to invoke a `vk-test-*` or unknown alias; FastAPI maps this to `400 invalid_model`.
+
