@@ -14,11 +14,18 @@
 
 Replace the Step 2 `mock_llm` upstream with a real GPU-accelerated **vLLM** inference engine on the college's NVIDIA GPU server (`Qwen4-35B-A3B` when hardware passes Step 3.1, or a separately approved GPU-matched model if incompatible), while keeping `--profile laptop` (`mock_llm`) active for GPU-free Windows development and platform progression.
 
-### Pluggable Inference & Parallel Development Strategy (No GPU Bottleneck)
+### Pluggable Inference & Dual-Backend Laptop Strategy (No GPU Bottleneck)
 Because **FastAPI** calls stable VK aliases (`vk-campus-default`, `vk-campus-fast`, `vk-campus-reasoning`) through **LiteLLM**, the rest of the VK Campus AI platform does **not** have to wait for the college GPU server:
-* **Development / Laptop (`mock_llm`):** Simulates OpenAI completions deterministically on Windows Docker Desktop + WSL2 so **Steps 4–8** (Auth, Tier 1/2 Policies, Atomic Quotas, Admin Dashboard, Monitoring) can be built and tested immediately.
-* **Optional Small Demo Model:** Can provide real AI responses locally only after its own compatibility and resource check.
-* **Production (`vLLM` + `Qwen4-35B-A3B` or Compatible Model):** Plugs behind LiteLLM on `inference_net` when the college GPU server is ready and passes Step 3.1—with **zero rewrite** of FastAPI, PostgreSQL, Redis, or the Admin Dashboard.
+* **Laptop Deterministic Testing (`mock_llm`, `--profile laptop`):** Simulates OpenAI completions deterministically on Windows Docker Desktop + WSL2 for automated `pytest` suites (auth, quotas, timeouts, failures, recovery).
+* **Laptop Real-AI Testing (Optional Small Local LLM, `--profile laptop-demo`):** Uses a small, laptop-compatible quantized model (e.g., `Ollama` + `qwen2.5:1.5b` for 4 GB GTX 1050 Ti / 15.88 GB RAM) behind `LiteLLM` to test real AI responses, prompt behavior, and real token usage counts locally—kept strictly isolated from production `--profile nvidia`.
+* **Production Inference (`vLLM` + `Qwen4-35B-A3B` or Approved Compatible Model, `--profile nvidia`):** Plugs behind `LiteLLM` on `inference_net` when the college GPU server passes Step 3.1—with **zero rewrite** of FastAPI, PostgreSQL, Redis, or the Admin Dashboard.
+
+#### 10-Phase Migration & Safeguards
+1. Keep `mock_llm` for deterministic testing; add the small local demo LLM (`--profile laptop-demo`) for real-AI local testing.
+2. Complete **Steps 4–8** (Auth, Tier 1/2, Atomic Quotas, Dashboard, Monitoring) against both dev backends via `LiteLLM`.
+3. Obtain college GPU specs → pass **Step 3.1** → download approved production model → deploy `vLLM` + `LiteLLM` (`--profile nvidia`) → run full production acceptance tests.
+4. Exclude `mock_llm` and the small demo LLM from production deployment (while retaining their configs and test fixtures in the dev repo).
+5. **Safeguards:** Never remove dev backends before testing is complete; keep `FastAPI` model-agnostic; test real vs. mock token accounting carefully; never claim production readiness until actual college GPU tests pass.
 
 ```text
 [ Step 1 + Step 2 FastAPI Control Plane ]  (edge_net, control_net, gateway_net)
@@ -88,7 +95,7 @@ Use Compose override files (`docker-compose.laptop.yml` vs `docker-compose.nvidi
 | :--- | :--- | :--- | :--- |
 | `FastAPI` | `edge_net`, `control_net`, `gateway_net` | `edge_net`, `control_net`, `gateway_net` | `127.0.0.1:8000` |
 | `LiteLLM` | `gateway_net`, `litellm_db_net` | `gateway_net`, `litellm_db_net`, `inference_net` | **None** |
-| `mock_llm` | `gateway_net` | **Disabled** | **None** |
+| `mock_llm` | `gateway_net` (with optional `ollama` demo LLM in `--profile laptop-demo`) | **Disabled** | **None** |
 | `vLLM` | **Disabled** | `inference_net` (`internal: true`) | **None** |
 | `litellm_db` | `litellm_db_net` | `litellm_db_net` | **None** |
 | `postgres`, `redis` | `control_net` | `control_net` | **None** |
