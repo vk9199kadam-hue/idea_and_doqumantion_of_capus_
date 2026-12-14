@@ -3,11 +3,17 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from app.api.admin import router as admin_router
+from app.api.auth import router as auth_router
+from app.api.chat import router as chat_router
 from app.api.gateway_dev import router as gateway_dev_router
 from app.api.health import router as health_router
+from app.api.portal import router as portal_router
+from app.auth.dependencies import Step4APIError
 from app.core.config import get_settings
 from app.database.session import close_db, init_db
 from app.redis.client import close_redis, init_redis
@@ -50,12 +56,38 @@ def create_app() -> FastAPI:
         application.add_middleware(
             CORSMiddleware,
             allow_origins=settings.parsed_cors_origins,
-            allow_credentials=False,
-            allow_methods=["GET"],
-            allow_headers=["Authorization", "Content-Type"],
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID"],
+        )
+
+    @application.middleware("http")
+    async def _auth_no_store_headers(request: Request, call_next) -> Response:
+        response = await call_next(request)
+        if request.url.path.startswith("/api/v1/auth"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+        return response
+
+    @application.exception_handler(Step4APIError)
+    async def _step4_api_error_handler(_request: Request, exc: Step4APIError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": {
+                    "type": exc.error_type,
+                    "message": exc.message,
+                },
+                "detail": exc.message,
+            },
+            headers=exc.headers,
         )
 
     application.include_router(health_router)
+    application.include_router(auth_router)
+    application.include_router(portal_router)
+    application.include_router(chat_router)
+    application.include_router(admin_router)
     if settings.enable_dev_gateway_route:
         application.include_router(gateway_dev_router)
     return application

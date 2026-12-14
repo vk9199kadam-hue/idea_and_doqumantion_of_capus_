@@ -1,6 +1,7 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
+import ipaddress
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -42,6 +43,29 @@ class Settings(BaseSettings):
     allowed_gateway_models: str = "vk-campus-default,vk-campus-fast,vk-campus-reasoning"
     enable_dev_gateway_route: bool = False
 
+    # Step 4: Centralized Authentication, RBAC & Portal Settings
+    jwt_secret_key: SecretStr = SecretStr("")
+    jwt_previous_secret_key: SecretStr = SecretStr("")
+    csrf_secret_key: SecretStr = SecretStr("")
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 7
+    jwt_issuer: str = "vk-campus-ai"
+    jwt_audience: str = "vk-campus-portal"
+    argon2_time_cost: int = 3
+    argon2_memory_cost_kib: int = 65536
+    argon2_parallelism: int = 1
+    auth_ip_rate_limit_max: int = 10
+    auth_ip_rate_limit_window_seconds: int = 60
+    auth_ip_email_fail_max: int = 5
+    auth_ip_email_fail_window_seconds: int = 300
+    auth_distributed_cooldown_fail_max: int = 15
+    auth_cooldown_seconds: int = 120
+    auth_revocation_fail_closed: bool = True
+    auth_cookie_secure: bool = False
+    trusted_proxy_cidrs: str = ""
+    frontend_origins: str = "http://localhost:3001,http://127.0.0.1:3001"
+    student_allow_reasoning: bool = False
+
     @property
     def parsed_cors_origins(self) -> list[str]:
         """Return explicit CORS origins, excluding wildcards."""
@@ -63,6 +87,31 @@ class Settings(BaseSettings):
             for model in self.allowed_gateway_models.split(",")
             if model.strip() and model.strip() != "*"
         }
+
+    @property
+    def parsed_trusted_proxy_networks(
+        self,
+    ) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+        """Parse configured trusted proxy CIDRs/IPs, skipping invalid entries safely."""
+        networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for entry in self.trusted_proxy_cidrs.split(","):
+            raw = entry.strip()
+            if not raw:
+                continue
+            try:
+                networks.append(ipaddress.ip_network(raw, strict=False))
+            except ValueError:
+                continue
+        return networks
+
+    @property
+    def parsed_frontend_origins(self) -> list[str]:
+        """Return explicit allowed frontend origins for Origin/Referer CSRF validation."""
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.frontend_origins.split(",")
+            if origin.strip() and origin.strip() != "*"
+        ]
 
 
 @lru_cache

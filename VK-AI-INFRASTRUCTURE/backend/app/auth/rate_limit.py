@@ -1,0 +1,158 @@
+"""Trusted proxy IP extraction and Redis login rate-limiting with safe fallback."""
+
+from dataclasses import dataclass
+import hashlib
+import ipaddress
+import logging
+from fastapi import Request
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+
+from app.core.config import Settings
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RateLimitDecision:
+    """Outcome of pre-login throttling checks."""
+
+    allowed: bool
+    retry_after_seconds: int = 0
+    reason: str = ""
+    degraded: bool = False
+
+
+def _is_trusted_ip(
+    ip_str: str,
+    trusted_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    if not trusted_networks:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+    return any(addr in net for net in trusted_networks)
+
+
+def resolve_client_ip(request: Request, settings: Settings) -> str:
+    """Resolve real client IP, trusting X-Forwarded-For / X-Real-IP only from trusted proxies."""
+    peer_host = request.client.host if request.client and request.client.host else ""
+    try:
+        peer_ip = str(ipaddress.ip_address(peer_host)) if peer_host else "unknown"
+    except ValueError:
+        return "unknown"
+
+    trusted_nets = settings.parsed_trusted_proxy_networks
+    if not trusted_nets or not _is_trusted_ip(peer_ip, trusted_nets):
+        return peer_ip
+
+    xff = request.headers.get("x-forwarded-for", "").strip()
+    if xff:
+        # Walk right-to-left skipping known trusted proxy hops so prepended client headers cannot spoof IP.
+        hops = [part.strip() for part in xff.split(",") if part.strip()]
+        for hop in reversed(hops):
+            try:
+                parsed_hop = str(ipaddress.ip_address(hop))
+            except ValueError:
+                return peer_ip
+            if not _is_trusted_ip(parsed_hop, trusted_nets):
+                return parsed_hop
+
+    real_ip = request.headers.get("x-real-ip", "").strip()
+    if real_ip:
+        try:
+            return str(ipaddress.ip_address(real_ip))
+        except ValueError:
+            return peer_ip
+
+    return peer_ip
+
+
+def _hash_key_part(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
+
+
+async def check_login_rate_limit(
+    redis_client: Redis | None,
+    *,
+    client_ip: str,
+    normalized_email: str,
+    settings: Settings,
+) -> RateLimitDecision:
+    """Check per-IP request ceiling and per-(IP, email) failed-attempt throttle."""
+    if redis_client is None:
+        logger.warning("Redis client uninitialized during login rate-limit check; degrading cleanly.")
+        return RateLimitDecision(allowed=True, degraded=True)
+
+    ip_key = f"auth:rl:ip:{_hash_key_part(client_ip)}"
+    pair_key = f"auth:rl:pair:{_hash_key_part(f'{client_ip}|{normalized_email}')}"
+
+    try:
+        ip_count = await redis_client.incr(ip_key)
+        if ip_count == 1:
+            await redis_client.expire(ip_key, settings.auth_ip_rate_limit_window_seconds)
+
+        if ip_count > settings.auth_ip_rate_limit_max:
+            ttl = await redis_client.ttl(ip_key)
+            return RateLimitDecision(
+                allowed=False,
+                retry_after_seconds=max(1, int(ttl) if ttl and ttl > 0 else settings.auth_ip_rate_limit_window_seconds),
+                reason="ip_rate_limit",
+            )
+
+        pair_fails = await redis_client.get(pair_key)
+        if pair_fails is not None and int(pair_fails) >= settings.auth_ip_email_fail_max:
+            ttl = await redis_client.ttl(pair_key)
+            return RateLimitDecision(
+                allowed=False,
+                retry_after_seconds=max(1, int(ttl) if ttl and ttl > 0 else settings.auth_ip_email_fail_window_seconds),
+                reason="ip_email_throttle",
+            )
+
+        return RateLimitDecision(allowed=True)
+    except RedisError as exc:
+        logger.warning(
+            "Redis login throttle unavailable (%s); continuing without Redis blocking.",
+            type(exc).__name__,
+        )
+        return RateLimitDecision(allowed=True, degraded=True)
+
+
+async def record_failed_login_attempt(
+    redis_client: Redis | None,
+    *,
+    client_ip: str,
+    normalized_email: str,
+    settings: Settings,
+) -> bool:
+    """Increment per-(IP, email) failure window in Redis; returns False if Redis unavailable."""
+    if redis_client is None:
+        return False
+
+    pair_key = f"auth:rl:pair:{_hash_key_part(f'{client_ip}|{normalized_email}')}"
+    try:
+        count = await redis_client.incr(pair_key)
+        if count == 1:
+            await redis_client.expire(pair_key, settings.auth_ip_email_fail_window_seconds)
+        return True
+    except RedisError as exc:
+        logger.warning("Redis failure increment failed (%s)", type(exc).__name__)
+        return False
+
+
+async def clear_failed_login_attempts(
+    redis_client: Redis | None,
+    *,
+    client_ip: str,
+    normalized_email: str,
+) -> None:
+    """Reset per-(IP, email) failure throttle on successful login."""
+    if redis_client is None:
+        return
+    pair_key = f"auth:rl:pair:{_hash_key_part(f'{client_ip}|{normalized_email}')}"
+    try:
+        await redis_client.delete(pair_key)
+    except RedisError:
+        pass

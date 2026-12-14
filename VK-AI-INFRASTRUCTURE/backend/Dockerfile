@@ -10,8 +10,8 @@ RUN groupadd --system vkapp \
     && useradd --system --gid vkapp --create-home vkapp
 
 COPY requirements.txt .
-RUN pip install --upgrade pip \
-    && pip install -r requirements.txt
+RUN pip install --default-timeout=120 --retries=5 --upgrade pip \
+    && pip install --default-timeout=120 --retries=5 -r requirements.txt
 
 COPY alembic.ini pytest.ini ./
 COPY alembic ./alembic
