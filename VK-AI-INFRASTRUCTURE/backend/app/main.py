@@ -32,6 +32,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Initialize and cleanly tear down async DB, Redis, and gateway HTTP clients."""
     settings = get_settings()
     _configure_logging(settings.log_level)
+    # Force eager validation of proxy CIDRs and production security settings at boot.
+    _ = settings.parsed_trusted_proxy_networks
+    settings.validate_production_cookie_security()
     init_db(settings)
     init_redis(settings)
     init_gateway_client(settings)
@@ -46,6 +49,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application instance."""
     settings = get_settings()
+    _ = settings.parsed_trusted_proxy_networks
+    settings.validate_production_cookie_security()
     application = FastAPI(
         title=settings.app_name,
         version=settings.app_version,

@@ -2,8 +2,26 @@
 
 from functools import lru_cache
 import ipaddress
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def parse_trusted_proxy_cidrs(
+    raw_cidrs: str,
+) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Parse comma-separated trusted proxy CIDRs/IPs; reject invalid non-empty entries."""
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for entry in raw_cidrs.split(","):
+        raw = entry.strip()
+        if not raw:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(raw, strict=False))
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid TRUSTED_PROXY_CIDRS entry '{raw}': {exc}"
+            ) from exc
+    return networks
 
 
 class Settings(BaseSettings):
@@ -88,21 +106,28 @@ class Settings(BaseSettings):
             if model.strip() and model.strip() != "*"
         }
 
+    @field_validator("trusted_proxy_cidrs")
+    @classmethod
+    def validate_trusted_proxy_cidrs(cls, value: str) -> str:
+        """Fail fast on startup when any non-empty TRUSTED_PROXY_CIDRS entry is invalid."""
+        parse_trusted_proxy_cidrs(value)
+        return value
+
+    @model_validator(mode="after")
+    def validate_production_cookie_security(self) -> "Settings":
+        """Require secure cookies whenever running in a production environment."""
+        if self.app_env.strip().lower() in {"production", "prod"} and not self.auth_cookie_secure:
+            raise ValueError(
+                "AUTH_COOKIE_SECURE must be true when APP_ENV is set to production."
+            )
+        return self
+
     @property
     def parsed_trusted_proxy_networks(
         self,
     ) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
-        """Parse configured trusted proxy CIDRs/IPs, skipping invalid entries safely."""
-        networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-        for entry in self.trusted_proxy_cidrs.split(","):
-            raw = entry.strip()
-            if not raw:
-                continue
-            try:
-                networks.append(ipaddress.ip_network(raw, strict=False))
-            except ValueError:
-                continue
-        return networks
+        """Return validated trusted proxy CIDRs/IPs (empty entries ignored)."""
+        return parse_trusted_proxy_cidrs(self.trusted_proxy_cidrs)
 
     @property
     def parsed_frontend_origins(self) -> list[str]:

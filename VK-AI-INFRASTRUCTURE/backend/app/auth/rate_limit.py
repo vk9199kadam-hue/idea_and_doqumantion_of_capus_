@@ -70,8 +70,37 @@ def resolve_client_ip(request: Request, settings: Settings) -> str:
     return peer_ip
 
 
+_ATOMIC_INCR_WITH_TTL_LUA = """
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+    redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1]))
+else
+    local ttl = redis.call("TTL", KEYS[1])
+    if ttl < 0 then
+        redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1]))
+    end
+end
+local rem = redis.call("TTL", KEYS[1])
+return {current, rem}
+"""
+
+
 def _hash_key_part(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
+
+
+async def _atomic_incr_with_ttl(
+    redis_client: Redis,
+    *,
+    key: str,
+    window_seconds: int,
+) -> tuple[int, int]:
+    """Atomically increment key and ensure positive TTL via single Redis Lua script."""
+    window = max(1, int(window_seconds))
+    raw_res = await redis_client.eval(_ATOMIC_INCR_WITH_TTL_LUA, 1, key, window)
+    if not isinstance(raw_res, (list, tuple)) or len(raw_res) < 2:
+        raise RedisError("Unexpected Lua rate-limit response.")
+    return int(raw_res[0]), int(raw_res[1])
 
 
 async def check_login_rate_limit(
@@ -90,15 +119,18 @@ async def check_login_rate_limit(
     pair_key = f"auth:rl:pair:{_hash_key_part(f'{client_ip}|{normalized_email}')}"
 
     try:
-        ip_count = await redis_client.incr(ip_key)
-        if ip_count == 1:
-            await redis_client.expire(ip_key, settings.auth_ip_rate_limit_window_seconds)
+        ip_count, ip_ttl = await _atomic_incr_with_ttl(
+            redis_client,
+            key=ip_key,
+            window_seconds=settings.auth_ip_rate_limit_window_seconds,
+        )
 
         if ip_count > settings.auth_ip_rate_limit_max:
-            ttl = await redis_client.ttl(ip_key)
             return RateLimitDecision(
                 allowed=False,
-                retry_after_seconds=max(1, int(ttl) if ttl and ttl > 0 else settings.auth_ip_rate_limit_window_seconds),
+                retry_after_seconds=max(
+                    1, ip_ttl if ip_ttl > 0 else settings.auth_ip_rate_limit_window_seconds
+                ),
                 reason="ip_rate_limit",
             )
 
@@ -107,7 +139,12 @@ async def check_login_rate_limit(
             ttl = await redis_client.ttl(pair_key)
             return RateLimitDecision(
                 allowed=False,
-                retry_after_seconds=max(1, int(ttl) if ttl and ttl > 0 else settings.auth_ip_email_fail_window_seconds),
+                retry_after_seconds=max(
+                    1,
+                    int(ttl)
+                    if ttl and ttl > 0
+                    else settings.auth_ip_email_fail_window_seconds,
+                ),
                 reason="ip_email_throttle",
             )
 
@@ -127,15 +164,17 @@ async def record_failed_login_attempt(
     normalized_email: str,
     settings: Settings,
 ) -> bool:
-    """Increment per-(IP, email) failure window in Redis; returns False if Redis unavailable."""
+    """Atomically increment per-(IP, email) failure window in Redis; False if unavailable."""
     if redis_client is None:
         return False
 
     pair_key = f"auth:rl:pair:{_hash_key_part(f'{client_ip}|{normalized_email}')}"
     try:
-        count = await redis_client.incr(pair_key)
-        if count == 1:
-            await redis_client.expire(pair_key, settings.auth_ip_email_fail_window_seconds)
+        await _atomic_incr_with_ttl(
+            redis_client,
+            key=pair_key,
+            window_seconds=settings.auth_ip_email_fail_window_seconds,
+        )
         return True
     except RedisError as exc:
         logger.warning("Redis failure increment failed (%s)", type(exc).__name__)

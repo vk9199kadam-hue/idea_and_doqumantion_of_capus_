@@ -1,6 +1,8 @@
 """Phase 2 tests for Argon2id password policy, trusted proxy resolution, throttling, and audit hygiene."""
 
 from types import SimpleNamespace
+import uuid
+from pydantic import ValidationError
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 from starlette.requests import Request
@@ -13,11 +15,14 @@ from app.auth.passwords import (
     validate_password_policy,
 )
 from app.auth.rate_limit import (
+    _hash_key_part,
     check_login_rate_limit,
+    clear_failed_login_attempts,
     record_failed_login_attempt,
     resolve_client_ip,
 )
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, parse_trusted_proxy_cidrs
+from app.redis.client import close_redis, get_redis_client, init_redis
 
 
 def _fake_request(peer_ip: str, headers: dict[str, str] | None = None) -> Request:
@@ -100,20 +105,22 @@ async def test_redis_login_throttling_and_graceful_redis_outage_degradation() ->
     class _FakeRedis:
         def __init__(self) -> None:
             self.counts: dict[str, int] = {}
+            self.ttls: dict[str, int] = {}
 
-        async def incr(self, k: str) -> int:
-            self.counts[k] = self.counts.get(k, 0) + 1
-            return self.counts[k]
-
-        async def expire(self, _k: str, _ttl: int) -> bool:
-            return True
+        async def eval(self, _script: str, numkeys: int, key: str, window_seconds: int) -> list[int]:
+            assert numkeys == 1
+            current = self.counts.get(key, 0) + 1
+            self.counts[key] = current
+            if current == 1 or self.ttls.get(key, -1) < 0:
+                self.ttls[key] = int(window_seconds)
+            return [current, self.ttls[key]]
 
         async def get(self, k: str) -> str | None:
             v = self.counts.get(k)
             return str(v) if v is not None else None
 
-        async def ttl(self, _k: str) -> int:
-            return 120
+        async def ttl(self, k: str) -> int:
+            return self.ttls.get(k, -1)
 
     fake_redis = _FakeRedis()
     for _ in range(3):
@@ -121,9 +128,20 @@ async def test_redis_login_throttling_and_graceful_redis_outage_degradation() ->
             fake_redis, client_ip="198.51.100.9", normalized_email="stu@vk.edu", settings=settings
         )
         assert dec.allowed is True
-        await record_failed_login_attempt(
+        recorded = await record_failed_login_attempt(
             fake_redis, client_ip="198.51.100.9", normalized_email="stu@vk.edu", settings=settings
         )
+        assert recorded is True
+
+    # Missing TTL (simulated legacy/interrupted key with ttl=-1) self-repairs on next call
+    orphan_key = f"auth:rl:ip:{_hash_key_part('203.0.113.77')}"
+    fake_redis.counts[orphan_key] = 4
+    fake_redis.ttls[orphan_key] = -1
+    repaired = await check_login_rate_limit(
+        fake_redis, client_ip="203.0.113.77", normalized_email="stu@vk.edu", settings=settings
+    )
+    assert repaired.allowed is True
+    assert fake_redis.ttls[orphan_key] == settings.auth_ip_rate_limit_window_seconds
 
     blocked = await check_login_rate_limit(
         fake_redis, client_ip="198.51.100.9", normalized_email="stu@vk.edu", settings=settings
@@ -140,7 +158,7 @@ async def test_redis_login_throttling_and_graceful_redis_outage_degradation() ->
 
     # Redis outage must degrade gracefully instead of raising 500
     class _BrokenRedis:
-        async def incr(self, _k: str) -> int:
+        async def eval(self, *_args) -> list[int]:
             raise RedisConnectionError("redis unreachable")
 
     degraded = await check_login_rate_limit(
@@ -148,6 +166,146 @@ async def test_redis_login_throttling_and_graceful_redis_outage_degradation() ->
     )
     assert degraded.allowed is True
     assert degraded.degraded is True
+    assert (
+        await record_failed_login_attempt(
+            _BrokenRedis(),
+            client_ip="198.51.100.9",
+            normalized_email="stu@vk.edu",
+            settings=settings,
+        )
+        is False
+    )
+
+
+@pytest.mark.asyncio
+async def test_real_redis_atomic_rate_limit_sets_and_repairs_positive_ttl() -> None:
+    """Verify against real Redis that Lua rate limits always maintain TTL > 0 (and repair missing TTL)."""
+    get_settings.cache_clear()
+    base = get_settings()
+    settings = Settings(
+        _env_file=None,
+        database_url=base.database_url.get_secret_value(),
+        redis_url=base.redis_url.get_secret_value(),
+        auth_ip_rate_limit_max=10,
+        auth_ip_rate_limit_window_seconds=60,
+        auth_ip_email_fail_max=5,
+        auth_ip_email_fail_window_seconds=300,
+    )
+    init_redis(settings)
+    redis = get_redis_client()
+    unique_ip = f"198.51.100.{uuid.uuid4().int % 200 + 20}"
+    unique_email = f"ttl-{uuid.uuid4().hex[:8]}@vk.edu"
+    ip_key = f"auth:rl:ip:{_hash_key_part(unique_ip)}"
+    pair_key = f"auth:rl:pair:{_hash_key_part(f'{unique_ip}|{unique_email}')}"
+
+    try:
+        # 1. Normal atomic Lua execution sets positive TTL on both keys
+        dec = await check_login_rate_limit(
+            redis, client_ip=unique_ip, normalized_email=unique_email, settings=settings
+        )
+        assert dec.allowed is True
+        ip_ttl = await redis.ttl(ip_key)
+        assert 0 < ip_ttl <= settings.auth_ip_rate_limit_window_seconds
+
+        recorded = await record_failed_login_attempt(
+            redis, client_ip=unique_ip, normalized_email=unique_email, settings=settings
+        )
+        assert recorded is True
+        pair_ttl = await redis.ttl(pair_key)
+        assert 0 < pair_ttl <= settings.auth_ip_email_fail_window_seconds
+
+        # 2. Simulate missing TTL (ttl == -1) on existing counters and verify Lua self-repair
+        await redis.persist(ip_key)
+        await redis.persist(pair_key)
+        assert await redis.ttl(ip_key) == -1
+        assert await redis.ttl(pair_key) == -1
+
+        dec2 = await check_login_rate_limit(
+            redis, client_ip=unique_ip, normalized_email=unique_email, settings=settings
+        )
+        assert dec2.allowed is True
+        assert 0 < await redis.ttl(ip_key) <= settings.auth_ip_rate_limit_window_seconds
+
+        recorded2 = await record_failed_login_attempt(
+            redis, client_ip=unique_ip, normalized_email=unique_email, settings=settings
+        )
+        assert recorded2 is True
+        assert 0 < await redis.ttl(pair_key) <= settings.auth_ip_email_fail_window_seconds
+    finally:
+        await clear_failed_login_attempts(
+            redis, client_ip=unique_ip, normalized_email=unique_email
+        )
+        await redis.delete(ip_key, pair_key)
+        await close_redis()
+
+
+def test_trusted_proxy_cidr_validation_rejects_malformed_and_allows_empty() -> None:
+    base = get_settings()
+    # Empty / comma-whitespace entries remain valid
+    for empty_val in ("", "   ", " , ", "172.25.0.0/16, "):
+        valid_settings = Settings(
+            _env_file=None,
+            database_url=base.database_url.get_secret_value(),
+            redis_url=base.redis_url.get_secret_value(),
+            trusted_proxy_cidrs=empty_val,
+        )
+        _ = valid_settings.parsed_trusted_proxy_networks
+
+    # Invalid non-empty CIDR entries must fail startup validation immediately
+    for bad_val in ("not-a-cidr", "172.25.0.999/16", "172.25.0.0/16, bad_entry", "10.0.0.1/33"):
+        with pytest.raises(ValidationError):
+            Settings(
+                _env_file=None,
+                database_url=base.database_url.get_secret_value(),
+                redis_url=base.redis_url.get_secret_value(),
+                trusted_proxy_cidrs=bad_val,
+            )
+        with pytest.raises(ValueError):
+            parse_trusted_proxy_cidrs(bad_val)
+
+
+def test_production_auth_cookie_secure_validation() -> None:
+    base = get_settings()
+
+    # Case 1: APP_ENV=production with AUTH_COOKIE_SECURE=false must fail startup
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url=base.database_url.get_secret_value(),
+            redis_url=base.redis_url.get_secret_value(),
+            app_env="production",
+            auth_cookie_secure=False,
+        )
+
+    # Also enforce for 'prod' shorthand
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url=base.database_url.get_secret_value(),
+            redis_url=base.redis_url.get_secret_value(),
+            app_env="prod",
+            auth_cookie_secure=False,
+        )
+
+    # Case 2: APP_ENV=production with AUTH_COOKIE_SECURE=true succeeds
+    prod_ok = Settings(
+        _env_file=None,
+        database_url=base.database_url.get_secret_value(),
+        redis_url=base.redis_url.get_secret_value(),
+        app_env="production",
+        auth_cookie_secure=True,
+    )
+    assert prod_ok.auth_cookie_secure is True
+
+    # Case 3: APP_ENV=development with AUTH_COOKIE_SECURE=false continues to succeed
+    dev_ok = Settings(
+        _env_file=None,
+        database_url=base.database_url.get_secret_value(),
+        redis_url=base.redis_url.get_secret_value(),
+        app_env="development",
+        auth_cookie_secure=False,
+    )
+    assert dev_ok.auth_cookie_secure is False
 
 
 def test_audit_detail_sanitization_redacts_secrets() -> None:
