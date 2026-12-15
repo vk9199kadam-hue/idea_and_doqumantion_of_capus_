@@ -18,7 +18,7 @@ htmlcov/
 venv/
 
 # Model weights, caches, and runtime data (never commit)
-models/
+/models/
 hf_cache/
 ollama_data/
 

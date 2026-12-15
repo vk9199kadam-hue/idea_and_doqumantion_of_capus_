@@ -109,3 +109,91 @@ export interface AdminSystemOverview {
   active_users: number;
   active_refresh_sessions: number;
 }
+
+export type ApiKeyTier = "tier1" | "tier2";
+export type ApiKeyPersistedStatus = "active" | "revoked" | "rotated";
+export type ApiKeyEffectiveStatus = ApiKeyPersistedStatus | "expired";
+
+export interface UserApiKeyItem {
+  id: string;
+  key_prefix: string;
+  tier: ApiKeyTier;
+  status: ApiKeyPersistedStatus;
+  effective_status: ApiKeyEffectiveStatus | string;
+  is_expired: boolean;
+  hmac_key_version: number;
+  owner_user_id: string;
+  name: string;
+  description: string | null;
+  allowed_models: string[] | null;
+  effective_allowed_models: string[];
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  revocation_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserApiKeyCreateResponse extends UserApiKeyItem {
+  api_key: string;
+}
+
+export interface UserApiKeyPage {
+  items: UserApiKeyItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface CreateUserApiKeyPayload {
+  name: string;
+  description?: string | null;
+  allowed_models?: string[] | null;
+  expires_in_days?: number | null;
+}
+
+export interface AdminApiKeyItem {
+  id: string;
+  key_prefix: string;
+  tier: ApiKeyTier;
+  status: ApiKeyPersistedStatus;
+  effective_status: ApiKeyEffectiveStatus | string;
+  is_expired: boolean;
+  hmac_key_version: number;
+  service_name: string | null;
+  owner_user_id: string | null;
+  name: string;
+  description: string | null;
+  allowed_models: string[] | null;
+  effective_allowed_models: string[];
+  created_by_user_id: string | null;
+  revoked_by_user_id: string | null;
+  rotated_from_key_id: string | null;
+  replaced_by_key_id: string | null;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  revocation_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminApiKeyCreateResponse extends AdminApiKeyItem {
+  api_key: string;
+}
+
+export interface AdminApiKeyPage {
+  items: AdminApiKeyItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface CreateTier1ApiKeyPayload {
+  service_name: string;
+  name: string;
+  description?: string | null;
+  allowed_models?: string[] | null;
+  expires_in_days?: number | null;
+}

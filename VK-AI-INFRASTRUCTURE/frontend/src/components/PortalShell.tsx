@@ -3,11 +3,13 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   Activity,
   AlertTriangle,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
   MessageSquare,
   ScrollText,
+  Server,
   ShieldCheck,
   UserCircle,
   Users,
@@ -31,8 +33,10 @@ export const PortalShell: React.FC = () => {
   const navItems = [
     { to: "/", label: "Overview", icon: LayoutDashboard, show: true },
     { to: "/playground", label: "AI Playground", icon: MessageSquare, show: true },
+    { to: "/keys", label: "API Keys", icon: KeyRound, show: true },
     { to: "/profile", label: "Profile & Security", icon: UserCircle, show: true },
     { to: "/admin/users", label: "User Directory", icon: Users, show: user.role === "admin" },
+    { to: "/admin/api-keys", label: "Service Keys", icon: Server, show: user.role === "admin" },
     { to: "/admin/audit-logs", label: "Audit Logs", icon: ScrollText, show: user.role === "admin" },
     { to: "/admin/system", label: "System Health", icon: Activity, show: user.role === "admin" },
   ].filter((item) => item.show);

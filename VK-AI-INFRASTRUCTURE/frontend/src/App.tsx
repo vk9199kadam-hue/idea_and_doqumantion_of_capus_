@@ -2,6 +2,7 @@ import React from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { PortalShell } from "./components/PortalShell";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { AdminApiKeysPage } from "./pages/AdminApiKeysPage";
 import { AdminAuditLogsPage } from "./pages/AdminAuditLogsPage";
 import { AdminSystemPage } from "./pages/AdminSystemPage";
 import { AdminUsersPage } from "./pages/AdminUsersPage";
@@ -9,6 +10,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { ProfilePage } from "./pages/ProfilePage";
+import { UserApiKeysPage } from "./pages/UserApiKeysPage";
 import type { UserRole } from "./types/api";
 
 const RequireAuth: React.FC<{ children: React.ReactElement }> = ({ children }) => {
@@ -49,12 +51,21 @@ export const AppRoutes: React.FC = () => (
     >
       <Route path="/" element={<DashboardPage />} />
       <Route path="/playground" element={<PlaygroundPage />} />
+      <Route path="/keys" element={<UserApiKeysPage />} />
       <Route path="/profile" element={<ProfilePage />} />
       <Route
         path="/admin/users"
         element={
           <RequireRole role="admin">
             <AdminUsersPage />
+          </RequireRole>
+        }
+      />
+      <Route
+        path="/admin/api-keys"
+        element={
+          <RequireRole role="admin">
+            <AdminApiKeysPage />
           </RequireRole>
         }
       />

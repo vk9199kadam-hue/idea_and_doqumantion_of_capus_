@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import hashlib
+import hmac
 import ipaddress
 import logging
 from fastapi import Request
@@ -195,3 +196,102 @@ async def clear_failed_login_attempts(
         await redis_client.delete(pair_key)
     except RedisError:
         pass
+
+
+def _api_key_fail_redis_key(client_ip: str, settings: Settings) -> str:
+    """Return a bounded keyed fingerprint key for per-IP invalid API-key throttling."""
+    secret = settings.api_key_hmac_secret.get_secret_value().strip()
+    payload = f"apikey-rl|{client_ip}".encode("utf-8")
+    if secret:
+        digest = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()[:24]
+    else:
+        digest = hashlib.sha256(payload).hexdigest()[:24]
+    return f"auth:rl:apikey:ip:{digest}"
+
+
+async def check_api_key_rate_limit(
+    redis_client: Redis | None,
+    *,
+    client_ip: str,
+    settings: Settings,
+) -> RateLimitDecision:
+    """Check whether client_ip is currently blocked by the invalid API-key throttle."""
+    if redis_client is None:
+        logger.warning("Redis client uninitialized during API-key throttle check.")
+        if settings.api_key_throttle_fail_closed:
+            return RateLimitDecision(
+                allowed=False,
+                reason="redis_throttle_unavailable",
+                degraded=True,
+            )
+        return RateLimitDecision(allowed=True, degraded=True)
+
+    rl_key = _api_key_fail_redis_key(client_ip, settings)
+    try:
+        raw_count = await redis_client.get(rl_key)
+        if raw_count is not None and int(raw_count) >= int(settings.api_key_fail_limit_max):
+            ttl = await redis_client.ttl(rl_key)
+            retry_after = max(
+                1,
+                int(ttl) if ttl and int(ttl) > 0 else int(settings.api_key_fail_window_seconds),
+            )
+            return RateLimitDecision(
+                allowed=False,
+                retry_after_seconds=retry_after,
+                reason="ip_api_key_fail_throttle",
+            )
+        return RateLimitDecision(allowed=True)
+    except (RedisError, ValueError) as exc:
+        logger.warning("Redis API-key throttle check failed (%s).", type(exc).__name__)
+        if settings.api_key_throttle_fail_closed:
+            return RateLimitDecision(
+                allowed=False,
+                reason="redis_throttle_unavailable",
+                degraded=True,
+            )
+        return RateLimitDecision(allowed=True, degraded=True)
+
+
+async def record_failed_api_key_attempt(
+    redis_client: Redis | None,
+    *,
+    client_ip: str,
+    settings: Settings,
+) -> RateLimitDecision:
+    """Atomically increment per-IP invalid API-key failure count with positive TTL."""
+    if redis_client is None:
+        logger.warning("Redis client uninitialized while recording failed API-key attempt.")
+        if settings.api_key_throttle_fail_closed:
+            return RateLimitDecision(
+                allowed=False,
+                reason="redis_throttle_unavailable",
+                degraded=True,
+            )
+        return RateLimitDecision(allowed=True, degraded=True)
+
+    rl_key = _api_key_fail_redis_key(client_ip, settings)
+    try:
+        count, ttl = await _atomic_incr_with_ttl(
+            redis_client,
+            key=rl_key,
+            window_seconds=settings.api_key_fail_window_seconds,
+        )
+        if count > int(settings.api_key_fail_limit_max):
+            return RateLimitDecision(
+                allowed=False,
+                retry_after_seconds=max(
+                    1,
+                    int(ttl) if ttl > 0 else int(settings.api_key_fail_window_seconds),
+                ),
+                reason="ip_api_key_fail_throttle",
+            )
+        return RateLimitDecision(allowed=True)
+    except (RedisError, ValueError) as exc:
+        logger.warning("Redis API-key failure increment failed (%s).", type(exc).__name__)
+        if settings.api_key_throttle_fail_closed:
+            return RateLimitDecision(
+                allowed=False,
+                reason="redis_throttle_unavailable",
+                degraded=True,
+            )
+        return RateLimitDecision(allowed=True, degraded=True)

@@ -5,6 +5,65 @@ import ipaddress
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+MIN_API_KEY_HMAC_SECRET_BYTES = 32
+_EXACT_PLACEHOLDER_SECRETS = frozenset(
+    {
+        "secret",
+        "changeme",
+        "placeholder",
+        "default",
+        "dev",
+        "development",
+        "none",
+        "null",
+        "empty",
+    }
+)
+_PLACEHOLDER_SECRET_MARKERS = (
+    "change_me",
+    "change-me",
+    "changeme",
+    "placeholder",
+    "replace_with",
+    "replace-with",
+    "never_use",
+    "dev_secret",
+    "dev-secret",
+    "your_secret",
+    "your-secret",
+    "dummy",
+    "insecure",
+    "example",
+)
+
+
+def validate_hmac_secret_value(
+    raw_secret: str, env_name: str, *, required: bool = False
+) -> bytes:
+    """Validate API key HMAC secret bytes, rejecting missing, short, or placeholder values."""
+    secret = raw_secret.strip()
+    if not secret:
+        if required:
+            raise ValueError(f"{env_name} must be configured.")
+        return b""
+
+    lowered = secret.lower()
+    if (
+        lowered in _EXACT_PLACEHOLDER_SECRETS
+        or any(marker in lowered for marker in _PLACEHOLDER_SECRET_MARKERS)
+        or len(set(secret)) < 6
+    ):
+        raise ValueError(
+            f"{env_name} contains a known placeholder or insufficient character variety."
+        )
+
+    secret_bytes = secret.encode("utf-8")
+    if len(secret_bytes) < MIN_API_KEY_HMAC_SECRET_BYTES:
+        raise ValueError(
+            f"{env_name} must contain at least {MIN_API_KEY_HMAC_SECRET_BYTES} bytes of secret material."
+        )
+    return secret_bytes
+
 
 def parse_trusted_proxy_cidrs(
     raw_cidrs: str,
@@ -84,6 +143,16 @@ class Settings(BaseSettings):
     frontend_origins: str = "http://localhost:3001,http://127.0.0.1:3001"
     student_allow_reasoning: bool = False
 
+    # Step 5: Centralized Tier 1 / Tier 2 API Key HMAC Settings
+    api_key_hmac_secret: SecretStr = SecretStr("")
+    api_key_hmac_key_version: int = 1
+    api_key_hmac_previous_secret: SecretStr = SecretStr("")
+    api_key_hmac_previous_version: int | None = None
+    # Step 5.7: Redis Invalid API-Key Brute-Force Throttling
+    api_key_fail_limit_max: int = 10
+    api_key_fail_window_seconds: int = 300
+    api_key_throttle_fail_closed: bool = True
+
     @property
     def parsed_cors_origins(self) -> list[str]:
         """Return explicit CORS origins, excluding wildcards."""
@@ -113,6 +182,34 @@ class Settings(BaseSettings):
         parse_trusted_proxy_cidrs(value)
         return value
 
+    @field_validator("api_key_hmac_previous_version", mode="before")
+    @classmethod
+    def _empty_previous_hmac_version_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("api_key_hmac_key_version")
+    @classmethod
+    def validate_api_key_hmac_key_version(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("API_KEY_HMAC_KEY_VERSION must be >= 1.")
+        return value
+
+    @field_validator("api_key_hmac_previous_version")
+    @classmethod
+    def validate_api_key_hmac_previous_version(cls, value: int | None) -> int | None:
+        if value is not None and value < 1:
+            raise ValueError("API_KEY_HMAC_PREVIOUS_VERSION must be >= 1.")
+        return value
+
+    @field_validator("api_key_fail_limit_max", "api_key_fail_window_seconds")
+    @classmethod
+    def validate_positive_api_key_throttle_bounds(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("API key throttle limit and window must be >= 1.")
+        return value
+
     @model_validator(mode="after")
     def validate_production_cookie_security(self) -> "Settings":
         """Require secure cookies whenever running in a production environment."""
@@ -121,6 +218,53 @@ class Settings(BaseSettings):
                 "AUTH_COOKIE_SECURE must be true when APP_ENV is set to production."
             )
         return self
+
+    @model_validator(mode="after")
+    def validate_api_key_hmac_settings(self) -> "Settings":
+        """Reject short, placeholder, or inconsistent API key HMAC settings."""
+        active_secret = self.api_key_hmac_secret.get_secret_value().strip()
+        prev_secret = self.api_key_hmac_previous_secret.get_secret_value().strip()
+        prev_version = self.api_key_hmac_previous_version
+
+        if active_secret:
+            validate_hmac_secret_value(
+                active_secret, "API_KEY_HMAC_SECRET", required=True
+            )
+
+        if prev_secret:
+            if not active_secret:
+                raise ValueError(
+                    "API_KEY_HMAC_SECRET must be set when API_KEY_HMAC_PREVIOUS_SECRET is set."
+                )
+            validate_hmac_secret_value(
+                prev_secret, "API_KEY_HMAC_PREVIOUS_SECRET", required=True
+            )
+            if prev_version is None:
+                raise ValueError(
+                    "API_KEY_HMAC_PREVIOUS_VERSION must be set when API_KEY_HMAC_PREVIOUS_SECRET is set."
+                )
+            if prev_version >= self.api_key_hmac_key_version:
+                raise ValueError(
+                    "API_KEY_HMAC_PREVIOUS_VERSION must be strictly less than API_KEY_HMAC_KEY_VERSION."
+                )
+            if prev_secret == active_secret:
+                raise ValueError(
+                    "API_KEY_HMAC_PREVIOUS_SECRET must differ from API_KEY_HMAC_SECRET."
+                )
+        elif prev_version is not None:
+            raise ValueError(
+                "API_KEY_HMAC_PREVIOUS_SECRET must be set when API_KEY_HMAC_PREVIOUS_VERSION is set."
+            )
+        return self
+
+    def validate_production_hmac_security(self) -> None:
+        """Require a valid API_KEY_HMAC_SECRET at startup when APP_ENV is production."""
+        if self.app_env.strip().lower() in {"production", "prod"}:
+            validate_hmac_secret_value(
+                self.api_key_hmac_secret.get_secret_value(),
+                "API_KEY_HMAC_SECRET",
+                required=True,
+            )
 
     @property
     def parsed_trusted_proxy_networks(

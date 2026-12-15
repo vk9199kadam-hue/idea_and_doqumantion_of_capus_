@@ -8,11 +8,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.admin import router as admin_router
+from app.api.admin_api_keys import router as admin_api_keys_router
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.gateway_dev import router as gateway_dev_router
 from app.api.health import router as health_router
 from app.api.portal import router as portal_router
+from app.api.user_api_keys import router as user_api_keys_router
 from app.auth.dependencies import Step4APIError
 from app.core.config import get_settings
 from app.database.session import close_db, init_db
@@ -35,6 +37,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Force eager validation of proxy CIDRs and production security settings at boot.
     _ = settings.parsed_trusted_proxy_networks
     settings.validate_production_cookie_security()
+    settings.validate_production_hmac_security()
     init_db(settings)
     init_redis(settings)
     init_gateway_client(settings)
@@ -69,7 +72,12 @@ def create_app() -> FastAPI:
     @application.middleware("http")
     async def _auth_no_store_headers(request: Request, call_next) -> Response:
         response = await call_next(request)
-        if request.url.path.startswith("/api/v1/auth"):
+        path = request.url.path
+        if (
+            path.startswith("/api/v1/auth")
+            or path.startswith("/api/v1/admin/api-keys")
+            or path.startswith("/api/v1/user/api-keys")
+        ):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
         return response
@@ -93,6 +101,8 @@ def create_app() -> FastAPI:
     application.include_router(portal_router)
     application.include_router(chat_router)
     application.include_router(admin_router)
+    application.include_router(admin_api_keys_router)
+    application.include_router(user_api_keys_router)
     if settings.enable_dev_gateway_route:
         application.include_router(gateway_dev_router)
     return application

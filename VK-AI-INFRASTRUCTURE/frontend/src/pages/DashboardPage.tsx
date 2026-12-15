@@ -98,17 +98,27 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-card p-5 shadow-sm">
-          <div className="flex items-center justify-between text-vk-charcoalMuted text-xs font-semibold uppercase tracking-wide">
-            <span>Quota Engine</span>
-            <Layers className="w-4 h-4 text-vk-charcoal" />
+        <div className="bg-white border border-slate-200 rounded-card p-5 shadow-sm flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between text-vk-charcoalMuted text-xs font-semibold uppercase tracking-wide">
+              <span>API Keys</span>
+              <Layers className="w-4 h-4 text-vk-charcoal" />
+            </div>
+            <div className="mt-2 text-sm font-bold text-vk-charcoal">
+              Tier 2 Developer Access
+            </div>
+            <div className="mt-1 text-xs text-vk-charcoalMuted">
+              Create &amp; revoke personal X-API-Key credentials
+            </div>
           </div>
-          <div className="mt-2 text-sm font-bold text-vk-charcoal">
-            Step 5–6 Scheduled
-          </div>
-          <div className="mt-1 text-xs text-vk-charcoalMuted">
-            API keys & atomic token limits arrive next
-          </div>
+          <button
+            type="button"
+            onClick={() => navigate("/keys")}
+            className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-vk-charcoal hover:underline w-fit"
+          >
+            <span>Manage Personal Keys</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       </section>
 
@@ -165,6 +175,13 @@ export const DashboardPage: React.FC = () => {
               className="px-4 py-2 rounded-xl bg-vk-yellow hover:bg-vk-yellowHover text-vk-charcoal text-sm font-bold transition"
             >
               Manage Users
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/admin/api-keys")}
+              className="px-4 py-2 rounded-xl bg-vk-yellowSoft hover:bg-vk-yellow text-vk-charcoal border border-vk-creamBorder text-sm font-bold transition"
+            >
+              Service Keys
             </button>
             <button
               type="button"
