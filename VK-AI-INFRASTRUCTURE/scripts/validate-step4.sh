@@ -50,7 +50,7 @@ docker compose -f docker-compose.yml --profile laptop config >/dev/null
 VLLM_API_KEY=dummy-check-only docker compose -f docker-compose.yml -f docker-compose.nvidia.yml --profile nvidia config >/dev/null
 "${COMPOSE_DEMO[@]}" exec -T \
     -e "MIGRATION_DATABASE_URL=${MIGRATION_DATABASE_URL}" \
-    fastapi alembic current | grep -qE "(0002_auth_rbac_users|0003_api_keys) \(head\)"
+    fastapi alembic current | grep -qE "(0002_auth_rbac_users|0003_api_keys|0004_quota_and_usage_ledger) \(head\)"
 
 echo "[2/8] Verifying non-root Nginx frontend container (UID 101), port 3001, and edge_net-only isolation..."
 FRONTEND_CID="$("${COMPOSE_DEMO[@]}" ps -q frontend)"

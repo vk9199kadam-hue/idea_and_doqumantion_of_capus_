@@ -6,6 +6,7 @@ import uuid
 from pydantic import BaseModel, EmailStr, Field
 
 from app.models.auth import UserRole
+from app.schemas.quotas import PortalQuotaSummary
 
 
 class UserPublicResponse(BaseModel):
@@ -79,4 +80,5 @@ class PortalOverviewResponse(BaseModel):
     active_sessions_count: int
     deployment_mode: str
     allowed_models: list[str]
-    quota_engine_status: str = "step5_6_pending"
+    quota_engine_status: str = "active"
+    quota_summary: PortalQuotaSummary | None = None

@@ -200,3 +200,22 @@ Both confirmation items are approved:
 
 Execute Phase 0 (Windows, WSL2, Docker Desktop, Docker Compose v2, Git, and disk audit) first, then proceed with Phase 2 (Step 1 Implementation) and Phase 3 (Validation) one phase at a time.
 ```
+
+---
+
+## Part 5: Verified Milestones Implemented Through Step 6 (Steps 1–6)
+
+Steps 1 through 6 have been implemented and verified inside `VK-AI-INFRASTRUCTURE/` on the laptop development stack (`--profile laptop` + optional `--profile laptop-demo`):
+
+1. **Step 1 — Infrastructure Foundation (`0001_initial_foundation`):** Pinned `postgres:16-alpine`, `redis:7-alpine`, non-root FastAPI control plane, least-privilege `vk_app_user` runtime DB credentials vs `vk_migrator` migrations, and `/health/*` endpoints.
+2. **Step 2 — LiteLLM Gateway:** Internal `litellm` proxy (`gateway_net`, dedicated `litellm_db` on `litellm_db_net`), deterministic `mock_llm`, zero-retry normalized FastAPI client, virtual-key model allowlists, and dual-DB `scripts/backup.sh`.
+3. **Step 3 — Dual-Backend Laptop Readiness (Track 3A) & Hardware-Gated GPU Blueprint (Track 3B):** `docker-compose.laptop-demo.yml` (`ollama` + pinned `qwen3.5:2b`), profile mutual exclusion, and hardware-gated `docker-compose.nvidia.yml` (`vLLM` + `Qwen4-35B-A3B`) pending physical college Ubuntu GPU server Step 3B.1 verification.
+4. **Step 4 + 4.1 — Centralized Auth, RBAC, Security Hardening & React Portal (`0002_auth_rbac_users`):** Argon2id password hashing, short-lived HS256 JWT + `SELECT ... FOR UPDATE` refresh-token rotation, HMAC double-submit CSRF, atomic Redis Lua login rate limiting, trusted-proxy CIDR startup validation, Student/Teacher/Admin RBAC, append-only `auth_audit_logs`, and offline React + TypeScript UI served via Nginx (`127.0.0.1:3001:8080`).
+5. **Step 5 — Tier 1 & Tier 2 API Key Management (`0003_api_keys`):** CSPRNG keys (`vk-campus-*` service keys; `vk-user-*` developer keys), HMAC-SHA256 digest storage + key-version rotation, soft-revoke database protection, exclusive `Authorization: Bearer <JWT>` vs `X-API-Key` gateway auth, Redis Lua IP brute-force throttling, and React `/keys` + `/admin/api-keys` views.
+6. **Step 6 — Atomic Quota Engine & Durable Usage Ledger (`0004_quota_and_usage_ledger`, Phases 6.1–6.10):**
+   - **Deployment Safety Ceilings & Starting Defaults:** Configurable per-role and per-tier defaults bounded by startup-validated `STEP6_CEILING_MAX_*` limits.
+   - **Offline Token Estimation & Multi-Scope Atomic Lua Engine:** Deterministic worst-case UTF-8 byte + framing estimation (preferring pinned offline tokenizer when packaged), `max_output_tokens` clamping, and all-or-nothing Redis Lua enforcement across RPM, TPM, daily, and monthly budgets (including Tier 2 key + shared owner-user budget enforcement).
+   - **Durable Lifecycle, Outbox & Recovery:** PostgreSQL `quota_policies`, `inference_requests` state-transition trigger, immutable `usage_ledger_events`, transactional `quota_outbox_events` (`FOR UPDATE SKIP LOCKED` worker + exponential backoff + `dead_letter`), stale-lease sweeper (`RESERVED` pre-inference refund vs `INFERENCE_RUNNING` -> `UNKNOWN`), and epoch-versioned concurrency-safe Redis rebuild (`rebuild_redis_quotas_from_postgres`).
+   - **APIs & Quota UI:** Quota-integrated `/api/v1/chat/completions` (missing-usage `UNKNOWN` guard, `429` / `409` / `503`), `/api/v1/user/usage`, `/api/v1/user/api-keys/{key_id}/usage`, `/api/v1/admin/quotas/*`, `/api/v1/admin/usage/summary`, `/api/v1/portal/overview` (`quota_engine_status`), and React `/usage` + `/admin/quotas` views.
+   - **Reference Report:** See `VK-AI-INFRASTRUCTURE/docs/VK_STEP6_FINAL_COMPLETION_REPORT.md` for complete architecture, schema, API contracts, verification counts, and current limitations.
+   - **Still Postponed / Next Steps:** Step 3 Track 3B GPU hardware execution, monitoring stack (`monitoring_net` / Prometheus / Grafana), RAG (`Qdrant` + embeddings), MCP services, and `AVer`.

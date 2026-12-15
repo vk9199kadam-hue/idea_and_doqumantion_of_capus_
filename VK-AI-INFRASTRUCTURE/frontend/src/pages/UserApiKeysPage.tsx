@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Eye, KeyRound, Plus, Search, ShieldOff, X } from "lucide-react";
+import { BarChart3, Eye, KeyRound, Plus, Search, ShieldOff, X } from "lucide-react";
 import {
   ApiKeyDetailModal,
   ApiKeyStatusBadge,
@@ -16,7 +16,8 @@ import {
   listUserApiKeys,
   revokeUserApiKey,
 } from "../lib/apiKeysApi";
-import type { UserApiKeyItem, UserApiKeyPage } from "../types/api";
+import { getUserApiKeyUsage } from "../lib/quotasApi";
+import type { UserApiKeyItem, UserApiKeyPage, UserApiKeyUsage } from "../types/api";
 
 interface RevealedKeyState {
   secretKey: string;
@@ -51,6 +52,10 @@ export const UserApiKeysPage: React.FC = () => {
   const [revokeTarget, setRevokeTarget] = useState<UserApiKeyItem | null>(null);
   const [revoking, setRevoking] = useState(false);
 
+  const [usageTarget, setUsageTarget] = useState<UserApiKeyItem | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [usageDetail, setUsageDetail] = useState<UserApiKeyUsage | null>(null);
 
   useEffect(() => {
     return () => {
@@ -150,6 +155,21 @@ export const UserApiKeysPage: React.FC = () => {
       setDetailError(formatApiKeyError(err, "Failed to inspect API key metadata."));
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleInspectUsage = async (item: UserApiKeyItem) => {
+    setUsageTarget(item);
+    setUsageLoading(true);
+    setUsageError(null);
+    setUsageDetail(null);
+    try {
+      const res = await getUserApiKeyUsage(item.id);
+      setUsageDetail(res);
+    } catch (err) {
+      setUsageError(formatApiKeyError(err, "Failed to load key usage."));
+    } finally {
+      setUsageLoading(false);
     }
   };
 
@@ -317,6 +337,14 @@ export const UserApiKeysPage: React.FC = () => {
                     <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                       <button
                         type="button"
+                        onClick={() => void handleInspectUsage(item)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-vk-yellowSoft hover:bg-vk-yellow border border-vk-creamBorder text-xs font-semibold text-vk-charcoal transition"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5" />
+                        <span>Usage</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void handleInspect(item.id)}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-vk-subtleGrey hover:bg-slate-200 text-xs font-semibold text-vk-charcoal transition"
                       >
@@ -369,6 +397,13 @@ export const UserApiKeysPage: React.FC = () => {
                   ))}
                 </div>
                 <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleInspectUsage(item)}
+                    className="flex-1 py-2 rounded-xl bg-vk-yellowSoft border border-vk-creamBorder text-xs font-semibold text-vk-charcoal"
+                  >
+                    Usage
+                  </button>
                   <button
                     type="button"
                     onClick={() => void handleInspect(item.id)}
@@ -587,6 +622,144 @@ export const UserApiKeysPage: React.FC = () => {
         />
       )}
 
+      {usageTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="key-usage-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-card max-w-2xl w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 id="key-usage-modal-title" className="text-lg font-bold text-vk-charcoal">
+                  API Key Quota &amp; Usage: {usageTarget.name}
+                </h2>
+                <div className="font-mono text-xs text-vk-charcoalMuted">
+                  {usageTarget.key_prefix}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close key usage dialog"
+                onClick={() => {
+                  setUsageTarget(null);
+                  setUsageDetail(null);
+                  setUsageError(null);
+                }}
+                className="p-1.5 rounded-lg hover:bg-vk-subtleGrey text-vk-charcoalMuted"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {usageLoading ? (
+              <div className="text-sm text-vk-charcoalMuted py-4">Loading key usage...</div>
+            ) : usageError ? (
+              <div className="rounded-xl bg-red-50 border border-red-200 p-4 text-sm text-red-800">
+                {usageError}
+              </div>
+            ) : usageDetail ? (
+              <div className="space-y-4 text-sm">
+                <div className="rounded-xl bg-vk-cream border border-vk-creamBorder p-3.5 text-xs text-vk-charcoal">
+                  {usageDetail.shared_user_budget_note}
+                </div>
+
+                {usageDetail.quota_engine_status !== "active" && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">
+                    Quota backend is currently degraded. Live remaining counters are unavailable and will not be shown as zero.
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+                    <div className="text-xs font-bold uppercase text-vk-charcoalMuted">
+                      Key-Level Limits ({usageDetail.key_scope.policy_source})
+                    </div>
+                    <div className="space-y-1 text-xs">
+                      <div>
+                        RPM:{" "}
+                        {usageDetail.quota_engine_status === "active"
+                          ? `${usageDetail.key_scope.rpm_used} / ${usageDetail.key_scope.rpm_limit} (${usageDetail.key_scope.rpm_remaining} left)`
+                          : `Unavailable / ${usageDetail.key_scope.rpm_limit}`}
+                      </div>
+                      <div>
+                        TPM:{" "}
+                        {usageDetail.quota_engine_status === "active"
+                          ? `${usageDetail.key_scope.tpm_used.toLocaleString()} / ${usageDetail.key_scope.tpm_limit.toLocaleString()}`
+                          : `Unavailable / ${usageDetail.key_scope.tpm_limit.toLocaleString()}`}
+                      </div>
+                      <div>
+                        Daily:{" "}
+                        {usageDetail.quota_engine_status === "active"
+                          ? `${usageDetail.key_scope.daily_tokens_used.toLocaleString()} / ${usageDetail.key_scope.daily_token_limit.toLocaleString()} (${usageDetail.key_scope.daily_tokens_remaining.toLocaleString()} left)`
+                          : `Unavailable / ${usageDetail.key_scope.daily_token_limit.toLocaleString()}`}
+                      </div>
+                      <div>
+                        Monthly:{" "}
+                        {usageDetail.quota_engine_status === "active"
+                          ? `${usageDetail.key_scope.monthly_tokens_used.toLocaleString()} / ${usageDetail.key_scope.monthly_token_limit.toLocaleString()}`
+                          : `Unavailable / ${usageDetail.key_scope.monthly_token_limit.toLocaleString()}`}
+                      </div>
+                      <div>
+                        Max Output: <strong>{usageDetail.key_scope.max_output_tokens.toLocaleString()}</strong> tokens
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-2 bg-vk-canvas">
+                    <div className="text-xs font-bold uppercase text-vk-charcoalMuted">
+                      Shared Owner Budget ({usageDetail.owner_user_scope.policy_source})
+                    </div>
+                    <div className="space-y-1 text-xs">
+                      <div>
+                        RPM:{" "}
+                        {usageDetail.quota_engine_status === "active"
+                          ? `${usageDetail.owner_user_scope.rpm_used} / ${usageDetail.owner_user_scope.rpm_limit} (${usageDetail.owner_user_scope.rpm_remaining} left)`
+                          : `Unavailable / ${usageDetail.owner_user_scope.rpm_limit}`}
+                      </div>
+                      <div>
+                        TPM:{" "}
+                        {usageDetail.quota_engine_status === "active"
+                          ? `${usageDetail.owner_user_scope.tpm_used.toLocaleString()} / ${usageDetail.owner_user_scope.tpm_limit.toLocaleString()}`
+                          : `Unavailable / ${usageDetail.owner_user_scope.tpm_limit.toLocaleString()}`}
+                      </div>
+                      <div>
+                        Daily:{" "}
+                        {usageDetail.quota_engine_status === "active"
+                          ? `${usageDetail.owner_user_scope.daily_tokens_used.toLocaleString()} / ${usageDetail.owner_user_scope.daily_token_limit.toLocaleString()} (${usageDetail.owner_user_scope.daily_tokens_remaining.toLocaleString()} left)`
+                          : `Unavailable / ${usageDetail.owner_user_scope.daily_token_limit.toLocaleString()}`}
+                      </div>
+                      <div>
+                        Monthly:{" "}
+                        {usageDetail.quota_engine_status === "active"
+                          ? `${usageDetail.owner_user_scope.monthly_tokens_used.toLocaleString()} / ${usageDetail.owner_user_scope.monthly_token_limit.toLocaleString()}`
+                          : `Unavailable / ${usageDetail.owner_user_scope.monthly_token_limit.toLocaleString()}`}
+                      </div>
+                      <div>
+                        Max Output: <strong>{usageDetail.owner_user_scope.max_output_tokens.toLocaleString()}</strong> tokens
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-vk-subtleGrey p-3.5 text-xs text-vk-charcoal flex flex-wrap gap-4 justify-between">
+                  <span>
+                    Key Today ({usageDetail.quota_day}):{" "}
+                    <strong>{usageDetail.today_key_total_tokens.toLocaleString()} tokens</strong> (
+                    {usageDetail.today_key_requests} req)
+                  </span>
+                  <span>
+                    Key Month ({usageDetail.quota_month}):{" "}
+                    <strong>{usageDetail.month_key_total_tokens.toLocaleString()} tokens</strong> (
+                    {usageDetail.month_key_requests} req)
+                  </span>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

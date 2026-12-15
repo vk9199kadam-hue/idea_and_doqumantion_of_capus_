@@ -4,12 +4,14 @@ import { PortalShell } from "./components/PortalShell";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AdminApiKeysPage } from "./pages/AdminApiKeysPage";
 import { AdminAuditLogsPage } from "./pages/AdminAuditLogsPage";
+import { AdminQuotasPage } from "./pages/AdminQuotasPage";
 import { AdminSystemPage } from "./pages/AdminSystemPage";
 import { AdminUsersPage } from "./pages/AdminUsersPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { ProfilePage } from "./pages/ProfilePage";
+import { UsagePage } from "./pages/UsagePage";
 import { UserApiKeysPage } from "./pages/UserApiKeysPage";
 import type { UserRole } from "./types/api";
 
@@ -51,6 +53,7 @@ export const AppRoutes: React.FC = () => (
     >
       <Route path="/" element={<DashboardPage />} />
       <Route path="/playground" element={<PlaygroundPage />} />
+      <Route path="/usage" element={<UsagePage />} />
       <Route path="/keys" element={<UserApiKeysPage />} />
       <Route path="/profile" element={<ProfilePage />} />
       <Route
@@ -66,6 +69,14 @@ export const AppRoutes: React.FC = () => (
         element={
           <RequireRole role="admin">
             <AdminApiKeysPage />
+          </RequireRole>
+        }
+      />
+      <Route
+        path="/admin/quotas"
+        element={
+          <RequireRole role="admin">
+            <AdminQuotasPage />
           </RequireRole>
         }
       />

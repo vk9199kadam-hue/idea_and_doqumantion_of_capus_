@@ -25,12 +25,33 @@ export interface TokenAuthResponse {
   user: UserPublic;
 }
 
+export interface PortalQuotaSummary {
+  quota_engine_status: "active" | "degraded";
+  policy_source: string;
+  rpm_limit: number;
+  rpm_used: number;
+  rpm_remaining: number;
+  tpm_limit: number;
+  tpm_used: number;
+  tpm_remaining: number;
+  daily_token_limit: number;
+  daily_tokens_used: number;
+  daily_tokens_remaining: number;
+  monthly_token_limit: number;
+  monthly_tokens_used: number;
+  monthly_tokens_remaining: number;
+  max_output_tokens: number;
+  quota_day: string;
+  quota_month: string;
+}
+
 export interface PortalOverview {
   user: UserPublic;
   active_sessions_count: number;
   deployment_mode: string;
   allowed_models: string[];
   quota_engine_status: string;
+  quota_summary?: PortalQuotaSummary | null;
 }
 
 export interface ChatMessageInput {
@@ -196,4 +217,165 @@ export interface CreateTier1ApiKeyPayload {
   description?: string | null;
   allowed_models?: string[] | null;
   expires_in_days?: number | null;
+}
+
+export interface ScopeQuotaStatus {
+  scope_id: string;
+  scope_kind: string;
+  policy_source: string;
+  rpm_limit: number;
+  rpm_used: number;
+  rpm_remaining: number;
+  tpm_limit: number;
+  tpm_used: number;
+  tpm_remaining: number;
+  daily_token_limit: number;
+  daily_tokens_used: number;
+  daily_tokens_remaining: number;
+  monthly_token_limit: number;
+  monthly_tokens_used: number;
+  monthly_tokens_remaining: number;
+  max_output_tokens: number;
+  quota_day: string;
+  quota_month: string;
+  rpm_reset_at: string;
+  tpm_reset_at: string;
+  daily_reset_at: string;
+  monthly_reset_at: string;
+}
+
+export interface UserUsageSummary {
+  user_id: string;
+  role: UserRole;
+  quota_engine_status: "active" | "degraded";
+  quota_day: string;
+  quota_month: string;
+  user_scope: ScopeQuotaStatus;
+  today_requests: number;
+  today_input_tokens: number;
+  today_output_tokens: number;
+  today_reasoning_tokens: number;
+  today_total_tokens: number;
+  month_requests: number;
+  month_input_tokens: number;
+  month_output_tokens: number;
+  month_reasoning_tokens: number;
+  month_total_tokens: number;
+}
+
+export interface UserApiKeyUsage {
+  api_key_id: string;
+  key_prefix: string;
+  name: string;
+  tier: ApiKeyTier;
+  status: string;
+  quota_engine_status: "active" | "degraded";
+  quota_day: string;
+  quota_month: string;
+  key_scope: ScopeQuotaStatus;
+  owner_user_scope: ScopeQuotaStatus;
+  shared_user_budget_note: string;
+  today_key_requests: number;
+  today_key_total_tokens: number;
+  month_key_requests: number;
+  month_key_total_tokens: number;
+}
+
+export interface QuotaLimitsSnapshot {
+  rpm_limit: number;
+  tpm_limit: number;
+  daily_token_limit: number;
+  monthly_token_limit: number;
+  max_output_tokens: number;
+}
+
+export interface QuotaPolicyUpsertPayload extends QuotaLimitsSnapshot {
+  is_enabled: boolean;
+  notes?: string | null;
+}
+
+export interface QuotaPolicyItem {
+  id: string;
+  scope_type: string;
+  scope_key: string;
+  role_name: string | null;
+  user_id: string | null;
+  api_key_id: string | null;
+  rpm_limit: number;
+  tpm_limit: number;
+  daily_token_limit: number;
+  monthly_token_limit: number;
+  max_output_tokens: number;
+  is_enabled: boolean;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QuotaPolicyPage {
+  items: QuotaPolicyItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  configurable_defaults: Record<string, QuotaLimitsSnapshot>;
+  safety_ceilings: QuotaLimitsSnapshot;
+}
+
+export interface QuotaPolicyDeleteResponse {
+  status: "deleted";
+  scope_type: string;
+  scope_key: string;
+}
+
+export interface AdminUsageSummaryItem {
+  group_key: string;
+  caller_kind: string;
+  auth_method: string;
+  user_id: string | null;
+  user_email: string | null;
+  user_role: string | null;
+  api_key_id: string | null;
+  service_name: string | null;
+  model: string | null;
+  request_count: number;
+  completed_count: number;
+  failed_count: number;
+  unknown_settled_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+}
+
+export interface AdminUsageTotals {
+  request_count: number;
+  completed_count: number;
+  failed_count: number;
+  unknown_settled_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+}
+
+export type UsageGroupBy = "caller" | "model" | "service" | "user";
+
+export interface AdminUsageSummaryResponse {
+  items: AdminUsageSummaryItem[];
+  totals: AdminUsageTotals;
+  total: number;
+  page: number;
+  page_size: number;
+  group_by: UsageGroupBy;
+}
+
+export interface QuotaReconcileResponse {
+  executed: boolean;
+  reason: string;
+  epoch: number;
+  quota_day: string;
+  quota_month: string;
+  scopes_rebuilt: number;
+  journal_entries_replayed: number;
+  superseded_outbox_count: number;
 }

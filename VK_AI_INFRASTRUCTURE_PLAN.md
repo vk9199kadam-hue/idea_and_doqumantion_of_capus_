@@ -341,3 +341,20 @@ During the free college trial, VK will track four real-world baselines:
 * **Support Obligations & AMC:** Initial deployment includes a fixed bug-fix warranty window (e.g., 30–60 days); model upgrades, new MCP connectors, and custom features are covered under an Annual Maintenance Contract (AMC) or separate engagement.
 * **Offline Support Protocol:** Since servers have zero persistent connection to VK, support uses exported health/Grafana logs or scheduled temporary screen-share/VPN windows.
 * **Termination Procedures:** Upon termination, the college retains full exports of its PostgreSQL data and document/vector stores, while VK-proprietary Docker images, containers, and license files are decommissioned and removed from the server.
+
+---
+
+## 11. Implemented Steps 1–6 Alignment & Deviations from Initial v1.0 Blueprint
+
+The core Steps 1–6 control-plane foundation has been implemented under `VK-AI-INFRASTRUCTURE/`. While the architectural trust boundaries (`Nginx -> FastAPI -> LiteLLM -> Inference Engine`), multi-network isolation, and PostgreSQL + Redis durable quota model match this blueprint, the actual implementation reflects the following concrete refinements:
+
+| Blueprint Item | Actual Verified Implementation (Steps 1–6) |
+|---|---|
+| Key Format (`sk-vk-...`) | Separated explicitly by tier: `vk-campus-<12_hex_id>.<secret>` (Tier 1 service keys) and `vk-user-<12_hex_id>.<secret>` (Tier 2 personal keys), stored as versioned HMAC-SHA256 digests (`0003_api_keys`). |
+| Quota Ownership (`api_key_tier2`) | Tier 2 personal keys atomically enforce **both** per-key limits (`key:{api_key_id}`) and the owner's user-level roll-up limits (`user:{owner_user_id}`) shared with Portal JWT Playground usage, preventing 10x limit multiplication. |
+| Request Auth Headers | Portal & management endpoints accept `Authorization: Bearer <JWT>` (+ CSRF cookie/header for browser cookie mode). Inference (`/api/v1/chat/completions`) accepts either `Bearer <JWT>` or `X-API-Key`, returning HTTP `401 conflicting_credentials` if both are sent. |
+| Database Tables (`0004_quota_and_usage_ledger`) | Implemented as `quota_policies`, `inference_requests` (with PL/pgSQL transition trigger), immutable append-only `usage_ledger_events` (non-double-counted reasoning tokens), and `quota_outbox_events` (`FOR UPDATE SKIP LOCKED` + dead-letter + versioned epoch rebuild). |
+| Laptop Validation Backend | Local dev validates against deterministic `mock_llm` (`--profile laptop`) and optional pinned `ollama` `qwen3.5:2b` (`--profile laptop-demo`). Production `vLLM` + `Qwen4-35B-A3B` (`--profile nvidia`) remains hardware-gated behind Step 3B.1 server audit. |
+| Stage 1 Pending Services | Prometheus/Grafana/exporters on `monitoring_net` and live college GPU deployment remain deferred until dedicated Step 7 / Step 3B execution; Stage 2 (RAG/`Qdrant`, MCP, `AVer`) remains deferred. |
+
+For complete verified operational, API, schema, and test evidence through Step 6, refer to `VK-AI-INFRASTRUCTURE/docs/VK_STEP6_FINAL_COMPLETION_REPORT.md`.

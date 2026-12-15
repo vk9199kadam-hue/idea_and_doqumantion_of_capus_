@@ -27,6 +27,7 @@ async def rbac_client() -> AsyncIterator[tuple[AsyncClient, AsyncSession]]:
     redis = get_redis_client()
     for key in [k async for k in redis.scan_iter("auth:rl:*")]:
         await redis.delete(key)
+    await redis.delete("quota:res:req-student-chat-1")
 
     engine = create_async_engine(settings.database_url.get_secret_value())
     async with engine.connect() as conn:
@@ -130,7 +131,7 @@ async def test_unauthenticated_endpoints_rejected_and_role_boundaries_enforced(
     s_data = student_portal.json()
     assert "vk-campus-default" in s_data["allowed_models"]
     assert "vk-campus-reasoning" not in s_data["allowed_models"]
-    assert s_data["quota_engine_status"] == "step5_6_pending"
+    assert s_data["quota_engine_status"] == "active"
 
     teacher_portal = await client.get(
         "/api/v1/portal/overview", headers={"Authorization": f"Bearer {teacher_tok}"}

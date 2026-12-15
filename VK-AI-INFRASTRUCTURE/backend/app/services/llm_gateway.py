@@ -30,12 +30,14 @@ class GatewayError(Exception):
         error_type: GatewayErrorType,
         message: str,
         request_id: str,
+        ambiguous_upstream_outcome: bool = False,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.error_type = error_type
         self.message = message
         self.request_id = request_id
+        self.ambiguous_upstream_outcome = ambiguous_upstream_outcome
 
     def to_response(self) -> GatewayErrorResponse:
         """Return standardized error envelope."""
@@ -112,6 +114,7 @@ def _map_litellm_http_error(
             error_type="gateway_timeout",
             message="Inference request timed out at the AI gateway.",
             request_id=request_id,
+            ambiguous_upstream_outcome=True,
         )
 
     if status_code in (400, 403) and (
@@ -123,6 +126,7 @@ def _map_litellm_http_error(
             error_type="invalid_model",
             message="Requested model alias is invalid or not permitted for this gateway key.",
             request_id=request_id,
+            ambiguous_upstream_outcome=False,
         )
 
     if status_code == 503:
@@ -131,6 +135,7 @@ def _map_litellm_http_error(
             error_type="gateway_unavailable",
             message="Upstream inference service is temporarily unavailable.",
             request_id=request_id,
+            ambiguous_upstream_outcome=False,
         )
 
     if status_code == 500 and (
@@ -149,6 +154,7 @@ def _map_litellm_http_error(
             error_type="gateway_unavailable",
             message="Upstream inference service connection failed.",
             request_id=request_id,
+            ambiguous_upstream_outcome=False,
         )
 
     return GatewayError(
@@ -156,6 +162,7 @@ def _map_litellm_http_error(
         error_type="gateway_error",
         message="AI gateway returned an unexpected upstream error.",
         request_id=request_id,
+        ambiguous_upstream_outcome=True,
     )
 
 
@@ -215,7 +222,23 @@ async def invoke_chat_completion(
     try:
         response = await client.post("/v1/chat/completions", json=payload, headers=headers)
         status_for_log = response.status_code
-    except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout) as exc:
+    except httpx.PoolTimeout as exc:
+        duration_ms = round((time.monotonic() - started) * 1000, 1)
+        logger.warning(
+            "Gateway connection pool timed out request_id=%s model=%s duration_ms=%s exc=%s",
+            request_id,
+            request.model,
+            duration_ms,
+            type(exc).__name__,
+        )
+        raise GatewayError(
+            status_code=504,
+            error_type="gateway_timeout",
+            message="AI gateway request timed out waiting for a connection.",
+            request_id=request_id,
+            ambiguous_upstream_outcome=False,
+        ) from exc
+    except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
         duration_ms = round((time.monotonic() - started) * 1000, 1)
         logger.warning(
             "Gateway request timed out request_id=%s model=%s duration_ms=%s exc=%s",
@@ -229,8 +252,9 @@ async def invoke_chat_completion(
             error_type="gateway_timeout",
             message="AI gateway request timed out.",
             request_id=request_id,
+            ambiguous_upstream_outcome=True,
         ) from exc
-    except (httpx.ConnectTimeout, httpx.ConnectError, httpx.NetworkError) as exc:
+    except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
         duration_ms = round((time.monotonic() - started) * 1000, 1)
         logger.warning(
             "Gateway unreachable request_id=%s model=%s duration_ms=%s exc=%s",
@@ -244,6 +268,23 @@ async def invoke_chat_completion(
             error_type="gateway_unavailable",
             message="AI gateway is unreachable.",
             request_id=request_id,
+            ambiguous_upstream_outcome=False,
+        ) from exc
+    except httpx.NetworkError as exc:
+        duration_ms = round((time.monotonic() - started) * 1000, 1)
+        logger.warning(
+            "Gateway network error after connect request_id=%s model=%s duration_ms=%s exc=%s",
+            request_id,
+            request.model,
+            duration_ms,
+            type(exc).__name__,
+        )
+        raise GatewayError(
+            status_code=503,
+            error_type="gateway_unavailable",
+            message="AI gateway connection interrupted.",
+            request_id=request_id,
+            ambiguous_upstream_outcome=True,
         ) from exc
     except httpx.HTTPError as exc:
         duration_ms = round((time.monotonic() - started) * 1000, 1)
@@ -259,6 +300,7 @@ async def invoke_chat_completion(
             error_type="gateway_error",
             message="AI gateway transport error.",
             request_id=request_id,
+            ambiguous_upstream_outcome=True,
         ) from exc
 
     duration_ms = round((time.monotonic() - started) * 1000, 1)
@@ -280,20 +322,44 @@ async def invoke_chat_completion(
         content = str(first_msg.get("content") or "")
         reasoning_raw = first_msg.get("reasoning_content")
         reasoning_content = str(reasoning_raw) if reasoning_raw is not None else None
-        usage_raw = data.get("usage") or {}
-        prompt_tokens = int(usage_raw.get("prompt_tokens") or 0)
-        completion_tokens = int(usage_raw.get("completion_tokens") or 0)
+        usage_raw = data.get("usage")
+        if not isinstance(usage_raw, dict):
+            raise ValueError("Gateway response is missing required usage object.")
+        raw_prompt = usage_raw.get("prompt_tokens")
+        raw_completion = usage_raw.get("completion_tokens")
+        if (
+            isinstance(raw_prompt, bool)
+            or isinstance(raw_completion, bool)
+            or not isinstance(raw_prompt, int)
+            or not isinstance(raw_completion, int)
+            or raw_prompt < 0
+            or raw_completion < 0
+        ):
+            raise ValueError(
+                "Gateway response usage must include non-negative integer prompt_tokens and completion_tokens."
+            )
+        prompt_tokens = raw_prompt
+        completion_tokens = raw_completion
         details = usage_raw.get("completion_tokens_details") or {}
         if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
-            reasoning_tokens = int(details["reasoning_tokens"])
+            raw_reasoning = details["reasoning_tokens"]
         else:
-            reasoning_tokens = int(usage_raw.get("reasoning_tokens") or 0)
-        reasoning_tokens = max(0, reasoning_tokens)
+            raw_reasoning = usage_raw.get("reasoning_tokens")
+        if raw_reasoning is None:
+            reasoning_tokens = 0
+        else:
+            if isinstance(raw_reasoning, bool) or not isinstance(raw_reasoning, int) or raw_reasoning < 0:
+                raise ValueError("Gateway response reasoning_tokens must be a non-negative integer.")
+            reasoning_tokens = raw_reasoning
         # completion_tokens already includes reasoning_tokens in OpenAI/LiteLLM schemas;
         # never add reasoning_tokens a second time.
         raw_total = usage_raw.get("total_tokens")
+        if raw_total is not None and (
+            isinstance(raw_total, bool) or not isinstance(raw_total, int) or raw_total < 0
+        ):
+            raise ValueError("Gateway response total_tokens must be a non-negative integer.")
         total_tokens = (
-            int(raw_total) if raw_total is not None else (prompt_tokens + completion_tokens)
+            raw_total if raw_total is not None else (prompt_tokens + completion_tokens)
         )
         if total_tokens < prompt_tokens + completion_tokens:
             total_tokens = prompt_tokens + completion_tokens
@@ -316,6 +382,7 @@ async def invoke_chat_completion(
             error_type="gateway_error",
             message="AI gateway returned a malformed response.",
             request_id=request_id,
+            ambiguous_upstream_outcome=True,
         ) from exc
 
     return GatewayChatResponse(

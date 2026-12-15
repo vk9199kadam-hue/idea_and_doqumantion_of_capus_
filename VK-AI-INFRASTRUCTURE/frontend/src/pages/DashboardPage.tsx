@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, Cpu, KeyRound, Layers, Shield, Users } from "lucide-react";
+import { ArrowRight, BarChart3, Cpu, KeyRound, Layers, Shield, Users } from "lucide-react";
 import { apiFetch } from "../lib/apiClient";
 import type { PortalOverview } from "../types/api";
 
@@ -122,6 +122,55 @@ export const DashboardPage: React.FC = () => {
         </div>
       </section>
 
+      {overview.quota_engine_status === "degraded" ? (
+        <section className="rounded-card bg-amber-50 border border-amber-300 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-amber-950">
+          <div>
+            <div className="font-bold">Quota Engine Status: Degraded</div>
+            <div className="text-xs text-amber-900 mt-0.5">
+              Live Redis quota counters are currently unavailable. Inference enforcement fails closed until recovery.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate("/usage")}
+            className="px-4 py-2 rounded-xl bg-white border border-amber-300 text-xs font-bold text-amber-950 hover:bg-amber-100 shrink-0"
+          >
+            Inspect Usage &amp; Policy
+          </button>
+        </section>
+      ) : overview.quota_summary ? (
+        <section className="bg-white border border-slate-200 rounded-card p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-vk-charcoalMuted">
+              <BarChart3 className="w-4 h-4 text-vk-charcoal" />
+              <span>Live Quota Headroom ({overview.quota_summary.quota_day})</span>
+            </div>
+            <div className="flex flex-wrap gap-4 text-sm text-vk-charcoal pt-1">
+              <span>
+                RPM: <strong>{overview.quota_summary.rpm_remaining}</strong> / {overview.quota_summary.rpm_limit}
+              </span>
+              <span>
+                TPM: <strong>{overview.quota_summary.tpm_remaining.toLocaleString()}</strong> / {overview.quota_summary.tpm_limit.toLocaleString()}
+              </span>
+              <span>
+                Daily Left: <strong>{overview.quota_summary.daily_tokens_remaining.toLocaleString()}</strong> / {overview.quota_summary.daily_token_limit.toLocaleString()}
+              </span>
+              <span>
+                Max Output: <strong>{overview.quota_summary.max_output_tokens.toLocaleString()}</strong>
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate("/usage")}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-vk-subtleGrey hover:bg-slate-200 text-xs font-bold text-vk-charcoal shrink-0"
+          >
+            <span>Detailed Usage</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </section>
+      ) : null}
+
       {/* Permitted Models */}
       <section className="bg-vk-cream border border-vk-creamBorder rounded-card p-6 shadow-sm">
         <h2 className="text-lg font-bold text-vk-charcoal mb-3">
@@ -182,6 +231,13 @@ export const DashboardPage: React.FC = () => {
               className="px-4 py-2 rounded-xl bg-vk-yellowSoft hover:bg-vk-yellow text-vk-charcoal border border-vk-creamBorder text-sm font-bold transition"
             >
               Service Keys
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/admin/quotas")}
+              className="px-4 py-2 rounded-xl bg-vk-yellowSoft hover:bg-vk-yellow text-vk-charcoal border border-vk-creamBorder text-sm font-bold transition"
+            >
+              Quota Governance
             </button>
             <button
               type="button"

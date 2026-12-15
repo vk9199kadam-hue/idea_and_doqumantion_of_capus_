@@ -3,6 +3,16 @@
 from app.models.api_keys import ApiKey, ApiKeyStatus, ApiKeyTier
 from app.models.auth import AuthAuditLog, RefreshSession, User, UserRole
 from app.models.base import Base, InfraMetadata
+from app.models.quotas import (
+    InferenceRequest,
+    InferenceRequestState,
+    QuotaOutboxEvent,
+    QuotaOutboxStatus,
+    QuotaPolicy,
+    QuotaPolicyScopeType,
+    UsageLedgerEvent,
+    UsageLedgerOutcome,
+)
 
 __all__ = [
     "ApiKey",
@@ -10,8 +20,16 @@ __all__ = [
     "ApiKeyTier",
     "AuthAuditLog",
     "Base",
+    "InferenceRequest",
+    "InferenceRequestState",
     "InfraMetadata",
+    "QuotaOutboxEvent",
+    "QuotaOutboxStatus",
+    "QuotaPolicy",
+    "QuotaPolicyScopeType",
     "RefreshSession",
+    "UsageLedgerEvent",
+    "UsageLedgerOutcome",
     "User",
     "UserRole",
 ]
