@@ -4,7 +4,8 @@
 **Organization:** VK Organization  
 **Project:** VK Campus AI (`VK-AI-INFRASTRUCTURE`)  
 **Canonical Git Root:** `D:\Desktop\docker_sateup\idea_and_doqumantion_of_capus_` (`main`)  
-**Preserved Baseline Commit:** `c4791d4900e8a5857e4a16500871c72ac6e7b3c4` (`0` files staged, uncommitted Step 7 changes cleanly verified in working tree)  
+- **Step 7 Local Commit:** `4dd4da17a1a76229550dfeaaa2b4cf5ee6de0944` (parent `c4791d4900e8a5857e4a16500871c72ac6e7b3c4`, `4` local commits ahead of `origin/main`, `51` files changed)
+- **Pre-Commit Implementation Baseline:** `c4791d4900e8a5857e4a16500871c72ac6e7b3c4`
 **Database Revision Head:** `0005_monitoring_role_grants`  
 **Completion Date:** 2026-12-16  
 
@@ -45,7 +46,7 @@ Step 7 adds private, air-gapped-compatible observability across the VK Campus AI
 | **Step 7.2** | Alternative B Monitoring Stack & Bridge | `docker-compose.monitoring.yml` (opt-in `--profile monitoring`), `monitoring/metrics_bridge/server.py` + `Dockerfile` + `ATOMIC_METRICS_CONTRACT.md`, `monitoring/prometheus/prometheus.yml`, `monitoring/alertmanager/alertmanager.yml`, `monitoring/grafana/provisioning/datasources/prometheus.yml`, GPU-gated `dcgm_exporter` (`docker-compose.nvidia.yml`), zero host port exposure, isolated exporter networks (`postgres_exporter_net`, `redis_exporter_net`, `grafana_net`). | Implemented and verified |
 | **Step 7.3** | Grafana Auth & Prometheus Alerting | Signed `vk_grafana_proxy_session` (`backend/app/auth/grafana_proxy.py`), `backend/app/api/monitoring.py` (`POST /grafana-session`, `GET /auth-check`), revocation on logout/logout-all/password-change/role-change, Nginx `auth_request` + header stripping (`frontend/nginx.conf`), `test_step7_grafana_auth.py`, base infra/PG/Redis alert rules (`monitoring/prometheus/alerts.yml`). | Implemented and verified |
 | **Step 7.4** | FastAPI Metrics + Overview UI + Dashboards | `prometheus-client==0.25.0`, `backend/app/services/metrics.py` (`VkMetricsRegistry`, `MetricsAtomicWriter`, `MetricsBackgroundWriter`), HTTP/Auth/Gateway/Quota/Recovery instrumentation across `main.py`, `auth.py`, `monitoring.py`, `dependencies.py`, `gateway_auth.py`, `chat.py`, `quota_recovery.py`, extended FastAPI alerts (`25` total rules), extended `GET /api/v1/admin/system/overview` (`schemas/admin.py`, `api/admin.py`), React `AdminSystemPage.tsx`, 5 provisioned Grafana dashboards, `test_step7_metrics.py`, `test_step7_metrics_writer.py`, `test_step7_admin_monitoring_api.py`, `frontend/src/test/AdminSystem.test.tsx`. | Implemented and verified |
-| **Step 7.5** | Security Audit, Recovery, Regression & Docs | Live TCP/DNS network isolation checks, PostgreSQL role/table denial verification, container log secret scan, `test_step7_resilience_recovery.py`, controlled outage drills (writer, `metrics_bridge`, `prometheus`, `alertmanager`, exporters, inference backends, Redis fail-closed), full `259`-test backend suite, `10`-test frontend Vitest + `tsc` + Vite build, all 5 Compose profile checks, `./scripts/validate-step4.sh`, and documentation updates. | Implemented and verified *(live browser automation unavailable — see Section 8 & 14)* |
+| **Step 7.5** | Security Audit, Recovery, Regression & Docs | Live TCP/DNS network isolation checks, PostgreSQL role/table denial verification, container log secret scan, `test_step7_resilience_recovery.py`, controlled outage drills (writer, `metrics_bridge`, `prometheus`, `alertmanager`, exporters, inference backends, Redis fail-closed), full `259`-test backend suite, `10`-test frontend Vitest + `tsc` + Vite build, all 5 Compose profile checks, `./scripts/validate-step4.sh`, Dashboard 01 PromQL fix + authenticated Chrome verification (`30/30` panel queries), documentation updates, and local commit `4dd4da1`. | Implemented, live-Chrome verified, and committed (`4dd4da1`) |
 
 ---
 
@@ -105,6 +106,7 @@ Defined in isolated `VkMetricsRegistry` (`backend/app/services/metrics.py`). Nev
   4. `vk-quota-recovery` — [04_vk_quota_recovery_health.json](../monitoring/grafana/dashboards/04_vk_quota_recovery_health.json)
   5. `vk-postgres-redis` — [05_vk_postgres_redis_health.json](../monitoring/grafana/dashboards/05_vk_postgres_redis_health.json)
   - Verified all 5 dashboards via Grafana `/api/dashboards/uid/<uid>` and live Prometheus datasource proxy execution (`GET /api/datasources/proxy/uid/vk-prometheus/api/v1/query?query=up` -> `5/5` targets `1`).
+  - During subsequent live authenticated Chrome walkthrough, detected one PromQL defect on `vk-platform-overview` (`Active Firing Alerts`, `panelId=2`): `scalar(count(ALERTS{alertstate="firing"})) or vector(0)` returned HTTP `400`. Corrected minimally to `count(ALERTS{alertstate="firing"}) or vector(0)`, reloaded provisioning, and confirmed via live Chrome that all `30/30` panel queries across all 5 dashboards return HTTP `200`, `Active Firing Alerts` displays `0`, browser console has `0` errors, and portal logout immediately invalidates `/grafana/` with HTTP `401`.
 
 ---
 
@@ -112,7 +114,7 @@ Defined in isolated `VkMetricsRegistry` (`backend/app/services/metrics.py`). Nev
 
 - Preserves all Step 4 fields while adding `core_services`, `inference_backends` (`Mock LLM`, `Ollama Demo`, gated `NVIDIA vLLM`), `quota_recovery` (outbox pending/dead-letter/oldest age, `UNKNOWN`, in-flight, stale leases, worker & reconciliation timestamps), `metrics_collection`, `monitoring_services`, `degraded_reasons`, and `grafana_launch_path="/grafana/"`.
 - Honestly classifies isolated `monitoring_net` / `grafana_net` components as `unknown` (`isolated_on_monitoring_net` / `isolated_on_grafana_net`) rather than fabricating healthy checks across forbidden network boundaries.
-- Provides an Admin-only CSRF-protected **Open Grafana** flow verified in [AdminSystem.test.tsx](../../frontend/src/test/AdminSystem.test.tsx) and [test_step7_admin_monitoring_api.py](../../backend/tests/test_step7_admin_monitoring_api.py).
+- Provides an Admin-only CSRF-protected **Open Grafana** flow verified in [AdminSystem.test.tsx](../frontend/src/test/AdminSystem.test.tsx) and [test_step7_admin_monitoring_api.py](../backend/tests/test_step7_admin_monitoring_api.py).
 
 ---
 
@@ -127,12 +129,17 @@ Defined in isolated `VkMetricsRegistry` (`backend/app/services/metrics.py`). Nev
   - Redis transient outage: `503` on `/health/ready` and `401` fail-closed on `/grafana/` -> recovered `200` on `/health/ready` after unpause.
   - Exporters (`postgres_exporter`, `redis_exporter`) & inference backends (`mock_llm`, `ollama`) pause/restore: Prometheus `up` tracked `0` during outage and recovered to `1` (`healthy`) upon restore.
   - Prometheus & Alertmanager pause/restore: both recovered cleanly (`Prometheus Server is Healthy.`, `OK`).
-- **Full Backend Regression (`pytest -v` with `TEST_DATABASE_URL`, `LITELLM_TEST_KEY`, `POSTGRES_EXPORTER_PASSWORD`):**
+- **Step 7.5 Implementation Regression (`pytest -v` with `TEST_DATABASE_URL`, `LITELLM_TEST_KEY`, `POSTGRES_EXPORTER_PASSWORD`):**
   - **`259 passed, 0 failed, 0 skipped` in 231.86s (`0:03:51`).**
-- **Frontend Regression (`npm test && tsc --noEmit && npm run build`):**
-  - **`4` test files / `10` Vitest tests passed**, TypeScript check passed, Vite production build succeeded (`0` external CDNs).
+- **Pre-Commit Revalidation After Dashboard 01 PromQL Fix & Chrome Walkthrough:**
+  - Live authenticated Chrome walkthrough (`127.0.0.1:9222`): verified `/admin/system`, CSRF-protected `Open Grafana` launch, Grafana login, `30/30` panel queries returning `HTTP 200` across all 5 dashboards (`Active Firing Alerts = 0`), `0` console errors, and immediate HTTP `401` on `/grafana/` after portal logout.
+  - Full backend revalidation: **`259 passed, 0 failed, 0 skipped` in 236.07s**.
+  - Frontend regression (`npm test && tsc --noEmit && npm run build`): **`4` test files / `10` Vitest tests passed**, TypeScript check passed, Vite production build succeeded (`0` external CDNs).
 - **Existing Validation Script (`./scripts/validate-step4.sh`, invoking Steps 1, 2, and 4 checks):**
-  - **Passed completely (`exit 0`, 7m18s)**; nested `validate-step2.sh` reported `255 passed, 4 skipped` (`test_step7_monitoring_db.py` skipped only because historical `validate-step2.sh` omits `-e POSTGRES_EXPORTER_PASSWORD`).
+  - **Passed completely (`exit 0`, 7m18s)** prior to the Dashboard 01 JSON fix (`01_vk_platform_overview.json` only changed thereafter); nested `validate-step2.sh` reported `255 passed, 4 skipped` (`test_step7_monitoring_db.py` skipped only because historical `validate-step2.sh` omits `-e POSTGRES_EXPORTER_PASSWORD`).
+- **Local Step 7 Commit & Post-Commit Read-Only Audit:**
+  - Committed locally on `main` as `4dd4da17a1a76229550dfeaaa2b4cf5ee6de0944` (`51` files changed, `7,808` insertions, `86` deletions).
+  - Post-commit non-destructive verification (`test_health.py`, `test_track3a_contracts.py`, `test_step7_metrics.py`, `test_step7_metrics_writer.py`, `test_step7_resilience_recovery.py`): **`25 passed in 3.01s`**.
 - **All 5 Compose Profile Combinations Validated (`docker compose ... config --quiet`):**
   - `laptop` (`7` services, `dcgm=False`), `laptop+monitoring` (`13` services), `laptop+laptop-demo+monitoring` (`14` services), `nvidia` (`7` services), `nvidia+monitoring` (`14` services, `dcgm=True`).
 - **Container & Volume Preservation:**
@@ -142,6 +149,6 @@ Defined in isolated `VkMetricsRegistry` (`backend/app/services/metrics.py`). Nev
 
 ## 10. Known Limitations & Deferred Scope
 
-- **Live Chrome DevTools Browser Automation Unavailable Post-Restart:** Chrome remote debugging (`127.0.0.1:9222` / `DevToolsActivePort`) was unavailable during Step 7.5 (`chrome_devtools` `403`), so full interactive click-through in a live Chrome window was not performed in this session. Equivalent API/Nginx gate verification, Grafana internal login/dashboard/datasource-proxy checks, and Vitest RTL tests were executed instead.
+- **Initial Step 7.5 Browser Automation vs Subsequent Live Chrome Completion:** Automated remote-debugging (`127.0.0.1:9222`) initially returned `403` during headless Step 7.5, so interactive UI click-through was deferred to a dedicated live Chrome session once remote debugging was enabled and completed prior to commit `4dd4da1`.
 - **Step 3B Hardware-Gated NVIDIA / vLLM / DCGM:** `docker-compose.nvidia.yml` (`vllm` + `dcgm_exporter`) passes syntax and profile gating validation only; live GPU runtime execution and benchmarks require verified college GPU hardware.
 - **Step 8 Deferred Work:** Institutional RAG (`Qdrant` + embeddings), Official MCP tool services, and `AVer` integration were not started.

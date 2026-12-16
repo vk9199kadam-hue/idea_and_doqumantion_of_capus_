@@ -40,7 +40,7 @@ cp .env.example .env
 # Populate required CSPRNG secrets in .env (JWT_SECRET_KEY, CSRF_SECRET_KEY, API_KEY_HMAC_SECRET >=32 bytes, DB/LiteLLM passwords)
 # Optional: pull pinned local demo model (qwen3.5:2b)
 ./scripts/pull-demo-model.sh
-# Start laptop (+ optional laptop-demo) stack and run migrations (0001 -> 0003_api_keys)
+# Start laptop (+ optional laptop-demo) stack and run migrations (0001 -> 0005_monitoring_role_grants)
 ./scripts/start-laptop.sh --with-demo
 ./scripts/provision-litellm-keys.sh --laptop
 ./scripts/start-laptop.sh --with-demo
@@ -51,6 +51,7 @@ cp .env.example .env
 docker compose -f docker-compose.yml -f docker-compose.laptop-demo.yml -f docker-compose.monitoring.yml --profile laptop --profile laptop-demo --profile monitoring up -d --wait
 
 # Validation suites (also inspect docs/VK_STEP7_FINAL_COMPLETION_REPORT.md for latest verified test scope)
+# Note: export POSTGRES_EXPORTER_PASSWORD before validate-step1.sh / validate-step2.sh to execute test_step7_monitoring_db.py without skips.
 ./scripts/validate-step1.sh
 ./scripts/validate-step2.sh
 ./scripts/validate-step4.sh
