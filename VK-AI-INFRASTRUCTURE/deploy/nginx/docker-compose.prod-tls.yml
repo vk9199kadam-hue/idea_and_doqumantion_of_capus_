@@ -1,0 +1,33 @@
+# =============================================================================
+# VK Organization — VK-AI-INFRASTRUCTURE Production TLS Compose Overlay (H4.4)
+#
+# Usage (example with --profile nvidia or --profile laptop / external):
+#   docker compose -f docker-compose.yml -f deploy/nginx/docker-compose.prod-tls.yml \
+#     --profile nvidia up -d --wait
+#
+# Security guarantees:
+#   - Removes direct host binding on FastAPI (:8000) so ALL public ingress goes
+#     exclusively through Nginx TLS (:443 -> :8443 and :80 -> :8080 HTTP->HTTPS 301).
+#   - Internal DBs, Redis, LiteLLM, egress proxy, vLLM, Prometheus, and Grafana stay
+#     strictly on private internal Docker networks with zero published ports.
+# =============================================================================
+
+services:
+  fastapi:
+    # Disable loopback port 8000 exposure in TLS production ingress; Nginx on edge_net fronts FastAPI
+    ports: !override []
+
+  frontend:
+    ports: !override
+      - "${VK_HTTP_PORT:-80}:8080"
+      - "${VK_HTTPS_PORT:-443}:8443"
+    volumes:
+      - ./deploy/nginx/prod-tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${VK_TLS_CERT_PATH:?VK_TLS_CERT_PATH is required}:/etc/nginx/certs/fullchain.pem:ro
+      - ${VK_TLS_KEY_PATH:?VK_TLS_KEY_PATH is required}:/etc/nginx/certs/privkey.pem:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8081/nginx-health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

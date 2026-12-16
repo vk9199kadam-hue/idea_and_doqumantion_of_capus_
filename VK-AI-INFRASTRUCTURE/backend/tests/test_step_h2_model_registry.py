@@ -277,7 +277,7 @@ async def test_h2_admin_endpoints_rbac_secret_ref_and_audit_immutability(
             async with mon_engine.connect() as mconn:
                 for tbl in ("model_registry", "model_registry_audit_logs"):
                     with pytest.raises(ProgrammingError) as exc_info:
-                        await mconn.execute(text(f"SELECT COUNT(*) FROM {tbl}"))
+                        await mconn.execute(text(f"SELECT COUNT(*) FROM public.{tbl}"))
                     assert getattr(exc_info.value.orig, "sqlstate", None) == "42501"
                     await mconn.rollback()
         finally:
