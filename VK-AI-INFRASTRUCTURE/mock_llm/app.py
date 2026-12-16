@@ -2,11 +2,12 @@
 
 import asyncio
 from collections import defaultdict
+import json
 import os
 import time
 from typing import Any
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 app = FastAPI(title="VK Mock LLM Upstream", version="0.1.0")
 
@@ -99,6 +100,45 @@ async def chat_completions(request: Request) -> Response:
     max_tokens = payload.get("max_tokens") or payload.get("max_completion_tokens") or 256
     prompt_tokens = max(1, len(last_content.split())) + 8
     completion_tokens = min(int(max_tokens), 12)
+    reply_text = f"[mock:{model}] {last_content}".strip()
+
+    if bool(payload.get("stream", False)):
+        chunk_id = f"chatcmpl-mock-{int(time.time() * 1000)}"
+        created = int(time.time())
+        words = reply_text.split(" ")
+
+        async def _mock_sse():
+            for idx, word in enumerate(words):
+                piece = word if idx == 0 else f" {word}"
+                delta: dict[str, Any] = {"content": piece}
+                if idx == 0:
+                    delta["role"] = "assistant"
+                chunk = {
+                    "id": chunk_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+                }
+                yield f"data: {json.dumps(chunk)}\n\n"
+                await asyncio.sleep(0.01)
+
+            final_chunk = {
+                "id": chunk_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
+                },
+            }
+            yield f"data: {json.dumps(final_chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(_mock_sse(), media_type="text/event-stream")
 
     return JSONResponse(
         status_code=200,
@@ -112,7 +152,7 @@ async def chat_completions(request: Request) -> Response:
                     "index": 0,
                     "message": {
                         "role": "assistant",
-                        "content": f"[mock:{model}] {last_content}".strip(),
+                        "content": reply_text,
                     },
                     "finish_reason": "stop",
                 }

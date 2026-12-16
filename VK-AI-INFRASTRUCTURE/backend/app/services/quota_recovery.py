@@ -46,6 +46,7 @@ from app.services.quota_engine import (
     quota_tpm_key,
     quota_tpm_sum_key,
     quota_tpm_tokens_key,
+    extend_quota_lease,
     settle_quota,
 )
 from app.services.quota_policy import EffectiveQuotaScopePolicy
@@ -482,6 +483,50 @@ async def mark_request_inference_running(
     return row
 
 
+async def extend_reservation_lease(
+    db: AsyncSession,
+    redis_client: Redis | None,
+    *,
+    request_id: str,
+    lease_seconds: int,
+    expected_epoch: int = 0,
+    namespace: str = "quota",
+    now: datetime | None = None,
+) -> bool:
+    """Atomically extend DB + Redis reservation lease only while request remains active."""
+    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    new_expires = ts + timedelta(seconds=lease_seconds)
+    row = (
+        await db.execute(
+            select(InferenceRequest)
+            .where(InferenceRequest.request_id == request_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if row is None or row.status not in {
+        InferenceRequestState.CREATED.value,
+        InferenceRequestState.RESERVED.value,
+        InferenceRequestState.INFERENCE_RUNNING.value,
+    }:
+        await db.rollback()
+        return False
+
+    if row.lease_expires_at is None or row.lease_expires_at < new_expires:
+        row.lease_expires_at = new_expires
+    await db.commit()
+
+    if redis_client is not None:
+        return await extend_quota_lease(
+            redis_client,
+            request_id=request_id,
+            lease_seconds=lease_seconds,
+            expected_epoch=expected_epoch,
+            now=ts,
+            namespace=namespace,
+        )
+    return True
+
+
 async def settle_completed_request_transactionally(
     db: AsyncSession,
     *,
@@ -493,6 +538,7 @@ async def settle_completed_request_transactionally(
     scopes: list[EffectiveQuotaScopePolicy],
     quota_day: str,
     quota_month: str,
+    allow_expired_recovery: bool = True,
     now: datetime | None = None,
 ) -> tuple[InferenceRequest, UsageLedgerEvent, QuotaOutboxEvent, bool]:
     """Commit COMPLETED state, append-only usage_ledger_events, and quota_outbox_events in one transaction."""
@@ -517,14 +563,22 @@ async def settle_completed_request_transactionally(
     if existing_ledger is not None:
         existing_outbox = (
             await db.execute(
-                select(QuotaOutboxEvent).where(
-                    QuotaOutboxEvent.request_id == request_id,
-                    QuotaOutboxEvent.event_type == "usage_settlement",
-                )
+                select(QuotaOutboxEvent)
+                .where(QuotaOutboxEvent.request_id == request_id)
+                .order_by(QuotaOutboxEvent.created_at.asc())
+                .limit(1)
             )
-        ).scalar_one()
+        ).scalars().first()
+        if existing_outbox is None:
+            raise InferenceLifecycleError(
+                f"UsageLedgerEvent exists for request '{request_id}' without a QuotaOutboxEvent."
+            )
         return row, existing_ledger, existing_outbox, True
 
+    previous_status = row.status
+    effective_allow_expired_recovery = bool(
+        allow_expired_recovery or previous_status == InferenceRequestState.UNKNOWN.value
+    )
     row.status = InferenceRequestState.COMPLETED.value
     row.actual_input_tokens = actual_input_tokens
     row.actual_output_tokens = actual_output_tokens
@@ -549,7 +603,10 @@ async def settle_completed_request_transactionally(
         total_tokens=billed_total,
         quota_day=q_day_date,
         quota_month=quota_month,
-        metadata_json={"epoch": reservation_epoch},
+        metadata_json={
+            "epoch": reservation_epoch,
+            "recovered_from_unknown": previous_status == InferenceRequestState.UNKNOWN.value,
+        },
     )
     outbox = QuotaOutboxEvent(
         request_id=row.request_id,
@@ -566,6 +623,7 @@ async def settle_completed_request_transactionally(
             "quota_day": quota_day,
             "quota_month": quota_month,
             "epoch": reservation_epoch,
+            "allow_expired_recovery": effective_allow_expired_recovery,
             "scopes": [
                 {
                     "scope_id": s.scope_id,
@@ -621,9 +679,16 @@ async def settle_zero_token_failure_transactionally(
     if existing_ledger is not None:
         existing_outbox = (
             await db.execute(
-                select(QuotaOutboxEvent).where(QuotaOutboxEvent.request_id == request_id)
+                select(QuotaOutboxEvent)
+                .where(QuotaOutboxEvent.request_id == request_id)
+                .order_by(QuotaOutboxEvent.created_at.asc())
+                .limit(1)
             )
-        ).scalar_one()
+        ).scalars().first()
+        if existing_outbox is None:
+            raise InferenceLifecycleError(
+                f"UsageLedgerEvent exists for request '{request_id}' without a QuotaOutboxEvent."
+            )
         return row, existing_ledger, existing_outbox, True
 
     row.status = InferenceRequestState.FAILED.value

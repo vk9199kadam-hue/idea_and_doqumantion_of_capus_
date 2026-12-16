@@ -363,6 +363,19 @@ class Settings(BaseSettings):
     grafana_proxy_session_ttl_seconds: int = 900
     vk_gpu_monitoring_enabled: bool = False
 
+    # Phase H2: Dynamic Model Registry & External vLLM SSRF/Egress Guard
+    external_vllm_allowed_cidrs: str = ""
+    external_vllm_allowed_ports: str = "443,8000,8080,8443"
+    external_vllm_allow_http: bool = True
+    model_health_check_timeout_seconds: float = 3.0
+    model_health_check_min_interval_seconds: int = 10
+    llm_egress_proxy_url: str = "http://llm_egress_proxy:8098"
+    llm_egress_proxy_cpu_limit: float = 0.25
+    llm_egress_proxy_memory_limit: str = "64m"
+    litellm_sync_interval_seconds: int = 5
+    litellm_sync_cpu_limit: float = 0.25
+    litellm_sync_memory_limit: str = "128m"
+
     metrics_bridge_cpu_limit: float = 0.10
     metrics_bridge_memory_limit: str = "32m"
     prometheus_cpu_limit: float = 0.50
@@ -406,6 +419,70 @@ class Settings(BaseSettings):
         """Fail fast on startup when any non-empty TRUSTED_PROXY_CIDRS entry is invalid."""
         parse_trusted_proxy_cidrs(value)
         return value
+
+    @field_validator("external_vllm_allowed_cidrs")
+    @classmethod
+    def validate_external_vllm_allowed_cidrs(cls, value: str) -> str:
+        """Validate EXTERNAL_VLLM_ALLOWED_CIDRS; reject wildcards, loopback, link-local, or multicast."""
+        for raw in value.split(","):
+            entry = raw.strip()
+            if not entry:
+                continue
+            net = ipaddress.ip_network(entry, strict=False)
+            if net.prefixlen == 0 or net.is_loopback or net.is_link_local or net.is_multicast or net.is_unspecified:
+                raise ValueError(
+                    f"EXTERNAL_VLLM_ALLOWED_CIDRS entry '{entry}' is forbidden."
+                )
+            metadata_net = ipaddress.ip_network("169.254.0.0/16")
+            if isinstance(net, ipaddress.IPv4Network) and net.overlaps(metadata_net):
+                raise ValueError(
+                    f"EXTERNAL_VLLM_ALLOWED_CIDRS entry '{entry}' overlaps prohibited link-local/metadata space."
+                )
+        return value
+
+    @field_validator("model_health_check_timeout_seconds")
+    @classmethod
+    def validate_model_health_check_timeout_seconds(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0.0 or value > 3.0:
+            raise ValueError(
+                "MODEL_HEALTH_CHECK_TIMEOUT_SECONDS must be > 0.0 and <= 3.0 seconds."
+            )
+        return float(value)
+
+    @field_validator("model_health_check_min_interval_seconds")
+    @classmethod
+    def validate_model_health_check_min_interval_seconds(cls, value: int) -> int:
+        if value < 0 or value > 3600:
+            raise ValueError(
+                "MODEL_HEALTH_CHECK_MIN_INTERVAL_SECONDS must be between 0 and 3600."
+            )
+        return int(value)
+
+    @property
+    def parsed_external_vllm_networks(
+        self,
+    ) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+        """Return validated allowed CIDRs for external_vllm destinations."""
+        nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for raw in self.external_vllm_allowed_cidrs.split(","):
+            entry = raw.strip()
+            if entry:
+                nets.append(ipaddress.ip_network(entry, strict=False))
+        return nets
+
+    @property
+    def parsed_external_vllm_ports(self) -> set[int]:
+        """Return explicitly allowed destination TCP ports for external_vllm."""
+        ports: set[int] = set()
+        for raw in self.external_vllm_allowed_ports.split(","):
+            item = raw.strip()
+            if not item:
+                continue
+            p = int(item)
+            if p < 1 or p > 65535:
+                raise ValueError(f"Invalid EXTERNAL_VLLM_ALLOWED_PORTS port '{item}'.")
+            ports.add(p)
+        return ports
 
     @field_validator("api_key_hmac_previous_version", mode="before")
     @classmethod

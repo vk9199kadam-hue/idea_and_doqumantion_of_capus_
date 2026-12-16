@@ -18,6 +18,7 @@ from app.auth.sessions import AuthenticatedContext
 from app.core.config import Settings, get_settings
 from app.database.session import get_db_session
 from app.models.api_keys import ApiKey, ApiKeyStatus, ApiKeyTier
+from app.services.model_registry import resolve_callable_models_context
 from app.schemas.api_keys import (
     MAX_TIER1_EXPIRY_DAYS,
     AdminApiKeyCreateResponse,
@@ -61,15 +62,28 @@ def _resolve_effective_status(record: ApiKey, now: datetime) -> tuple[str, bool]
     return effective_status, is_expired
 
 
-def _compute_effective_models(record: ApiKey, settings: Settings) -> list[str]:
-    deployed = settings.parsed_allowed_gateway_models
+def _compute_effective_models(
+    record: ApiKey,
+    settings: Settings,
+    *,
+    deployed_override: set[str] | tuple[str, ...] | None = None,
+) -> list[str]:
+    deployed = (
+        set(deployed_override)
+        if deployed_override is not None
+        else set(settings.parsed_allowed_gateway_models)
+    )
     if record.allowed_models is None:
         return sorted(deployed)
     return sorted(m for m in record.allowed_models if m in deployed and m != "*")
 
 
 def _to_admin_api_key_item(
-    record: ApiKey, settings: Settings, *, now: datetime | None = None
+    record: ApiKey,
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+    deployed_override: set[str] | tuple[str, ...] | None = None,
 ) -> AdminApiKeyItemResponse:
     ts = now or datetime.now(timezone.utc)
     effective_status, is_expired = _resolve_effective_status(record, ts)
@@ -86,7 +100,9 @@ def _to_admin_api_key_item(
         name=record.name,
         description=record.description,
         allowed_models=list(record.allowed_models) if record.allowed_models is not None else None,
-        effective_allowed_models=_compute_effective_models(record, settings),
+        effective_allowed_models=_compute_effective_models(
+            record, settings, deployed_override=deployed_override
+        ),
         created_by_user_id=record.created_by_user_id,
         revoked_by_user_id=record.revoked_by_user_id,
         rotated_from_key_id=record.rotated_from_key_id,
@@ -101,7 +117,10 @@ def _to_admin_api_key_item(
 
 
 def _validate_tier1_allowed_models(
-    requested_models: list[str] | None, settings: Settings
+    requested_models: list[str] | None,
+    settings: Settings,
+    *,
+    deployed_override: set[str] | tuple[str, ...] | None = None,
 ) -> list[str] | None:
     if requested_models is None:
         return None
@@ -111,7 +130,11 @@ def _validate_tier1_allowed_models(
             error_type="validation_error",
             message="allowed_models cannot be an empty list; omit it or pass null for the deployment allowlist.",
         )
-    deployed = settings.parsed_allowed_gateway_models
+    deployed = (
+        set(deployed_override)
+        if deployed_override is not None
+        else set(settings.parsed_allowed_gateway_models)
+    )
     normalized: list[str] = []
     seen: set[str] = set()
     for raw_model in requested_models:
@@ -170,7 +193,10 @@ async def create_tier1_api_key(
 ) -> AdminApiKeyCreateResponse:
     """Create a Tier 1 service API key and return its raw secret exactly once."""
     now = datetime.now(timezone.utc)
-    allowed_models = _validate_tier1_allowed_models(body.allowed_models, settings)
+    deployed_aliases, _, _ = await resolve_callable_models_context(db, settings)
+    allowed_models = _validate_tier1_allowed_models(
+        body.allowed_models, settings, deployed_override=deployed_aliases
+    )
     expires_at = _resolve_tier1_expiry(body, now)
 
     try:
@@ -219,7 +245,7 @@ async def create_tier1_api_key(
     await db.commit()
     await db.refresh(record)
 
-    item = _to_admin_api_key_item(record, settings, now=now)
+    item = _to_admin_api_key_item(record, settings, now=now, deployed_override=deployed_aliases)
     return AdminApiKeyCreateResponse(**item.model_dump(), api_key=raw_key)
 
 
@@ -297,8 +323,12 @@ async def list_api_keys(
         .scalars()
         .all()
     )
+    deployed_aliases, _, _ = await resolve_callable_models_context(db, settings)
     return AdminApiKeyPageResponse(
-        items=[_to_admin_api_key_item(r, settings, now=now) for r in rows],
+        items=[
+            _to_admin_api_key_item(r, settings, now=now, deployed_override=deployed_aliases)
+            for r in rows
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -320,7 +350,8 @@ async def get_api_key_detail(
             error_type="api_key_not_found",
             message="API key not found.",
         )
-    return _to_admin_api_key_item(record, settings)
+    deployed_aliases, _, _ = await resolve_callable_models_context(db, settings)
+    return _to_admin_api_key_item(record, settings, deployed_override=deployed_aliases)
 
 
 @router.post("/{key_id}/revoke", response_model=AdminApiKeyItemResponse)
@@ -381,4 +412,5 @@ async def revoke_api_key(
     )
     await db.commit()
     await db.refresh(record)
-    return _to_admin_api_key_item(record, settings, now=now)
+    deployed_aliases, _, _ = await resolve_callable_models_context(db, settings)
+    return _to_admin_api_key_item(record, settings, now=now, deployed_override=deployed_aliases)

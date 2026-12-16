@@ -33,6 +33,7 @@ from app.database.session import get_db_session
 from app.models.api_keys import ApiKey, ApiKeyStatus, ApiKeyTier
 from app.models.auth import AuditOutcome, User
 from app.services.metrics import record_auth_event
+from app.services.model_registry import filter_caller_models, resolve_callable_models_context
 
 logger = logging.getLogger(__name__)
 
@@ -299,6 +300,7 @@ async def resolve_gateway_caller(
             db=db,
             settings=settings,
         )
+        deployed_aliases, _, restricted_aliases = await resolve_callable_models_context(db, settings)
         return GatewayCallerContext(
             auth_method="jwt",
             caller_kind="user",
@@ -307,10 +309,122 @@ async def resolve_gateway_caller(
             actor_user_id=jwt_ctx.user.id,
             target_user_id=jwt_ctx.user.id,
             service_name=None,
-            allowed_models=get_allowed_models_for_user(jwt_ctx.user, settings),
+            allowed_models=filter_caller_models(
+                user=jwt_ctx.user,
+                deployed_aliases=deployed_aliases,
+                student_restricted_aliases=restricted_aliases,
+                key_allowed_models=None,
+            ),
         )
 
     # Path B: X-API-Key with pre-check Redis IP brute-force throttling
+    return await _authenticate_raw_api_key(
+        raw_api_key=raw_api_key or "",
+        request=request,
+        db=db,
+        settings=settings,
+        client_ip=client_ip,
+        redis_client=redis_client,
+    )
+
+
+async def resolve_openai_compat_caller(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_gateway_bearer_scheme),
+    db: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
+) -> GatewayCallerContext:
+    """Authenticate an OpenAI-compatible /v1/* caller using Tier 1 or Tier 2 API keys only.
+
+    Accepts Authorization: Bearer <vk-campus-... | vk-user-...> OR X-API-Key.
+    Rejects simultaneous conflicting headers, JWTs, cookie auth, and malformed keys.
+    """
+    has_auth_header = request.headers.get("authorization") is not None
+    raw_x_api_key = request.headers.get("x-api-key")
+    client_ip = resolve_client_ip(request, settings)
+    redis_client = get_optional_redis()
+
+    if has_auth_header and raw_x_api_key is not None:
+        await _record_gateway_auth_audit(
+            db,
+            request=request,
+            settings=settings,
+            client_ip=client_ip,
+            event_type="api_key_auth_failed",
+            outcome="failure",
+            details={"reason": "conflicting_credentials", "surface": "openai_v1"},
+        )
+        raise Step4APIError(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            error_type="conflicting_credentials",
+            message="Supply either Authorization Bearer API key or X-API-Key, not both.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not has_auth_header and raw_x_api_key is None:
+        await _record_gateway_auth_audit(
+            db,
+            request=request,
+            settings=settings,
+            client_ip=client_ip,
+            event_type="api_key_auth_failed",
+            outcome="failure",
+            details={"reason": "missing_credentials", "surface": "openai_v1"},
+        )
+        raise Step4APIError(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            error_type="invalid_api_key",
+            message="Missing API key credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if has_auth_header:
+        if credentials is None or credentials.scheme.lower() != "bearer":
+            raise await _handle_failed_api_key_attempt(
+                db,
+                redis_client,
+                request=request,
+                settings=settings,
+                client_ip=client_ip,
+                event_type="api_key_auth_failed",
+                outcome="failure",
+                details={"reason": "invalid_auth_scheme", "surface": "openai_v1"},
+            )
+        candidate_key = credentials.credentials.strip()
+        if not candidate_key.startswith(("vk-campus-", "vk-user-")):
+            raise await _handle_failed_api_key_attempt(
+                db,
+                redis_client,
+                request=request,
+                settings=settings,
+                client_ip=client_ip,
+                event_type="api_key_auth_failed",
+                outcome="failure",
+                details={"reason": "non_api_key_bearer_rejected", "surface": "openai_v1"},
+            )
+    else:
+        candidate_key = (raw_x_api_key or "").strip()
+
+    return await _authenticate_raw_api_key(
+        raw_api_key=candidate_key,
+        request=request,
+        db=db,
+        settings=settings,
+        client_ip=client_ip,
+        redis_client=redis_client,
+    )
+
+
+async def _authenticate_raw_api_key(
+    *,
+    raw_api_key: str,
+    request: Request,
+    db: AsyncSession,
+    settings: Settings,
+    client_ip: str,
+    redis_client,
+) -> GatewayCallerContext:
+    """Shared brute-force-throttled Tier 1 / Tier 2 API key authenticator."""
     pre_limit = await check_api_key_rate_limit(
         redis_client, client_ip=client_ip, settings=settings
     )
@@ -436,7 +550,13 @@ async def resolve_gateway_caller(
                 outcome="failure",
                 details={"reason": "invalid_tier1_metadata", "key_id": str(record.id)},
             )
-        allowed_models = _compute_tier1_allowed_models(record, settings)
+        deployed_aliases, _, restricted_aliases = await resolve_callable_models_context(db, settings)
+        allowed_models = filter_caller_models(
+            user=None,
+            deployed_aliases=deployed_aliases,
+            student_restricted_aliases=restricted_aliases,
+            key_allowed_models=record.allowed_models,
+        )
         await _touch_api_key_last_used(db, key_id=record.id, now=now)
         record_auth_event(auth_type="api_key", outcome="success")
         await _record_gateway_auth_audit(
@@ -503,7 +623,13 @@ async def resolve_gateway_caller(
                 },
             )
 
-        allowed_models = _compute_tier2_allowed_models(record, owner, settings)
+        deployed_aliases, _, restricted_aliases = await resolve_callable_models_context(db, settings)
+        allowed_models = filter_caller_models(
+            user=owner,
+            deployed_aliases=deployed_aliases,
+            student_restricted_aliases=restricted_aliases,
+            key_allowed_models=record.allowed_models,
+        )
         await _touch_api_key_last_used(db, key_id=record.id, now=now)
         record_auth_event(auth_type="api_key", outcome="success")
         await _record_gateway_auth_audit(

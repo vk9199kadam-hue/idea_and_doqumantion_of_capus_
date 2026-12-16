@@ -55,7 +55,8 @@ for chain_link in \
     "0001_initial_infra -> 0002_auth_rbac_users" \
     "0002_auth_rbac_users -> 0003_api_keys" \
     "0003_api_keys -> 0004_quota_and_usage_ledger" \
-    "0004_quota_and_usage_ledger -> 0005_monitoring_role_grants"; do
+    "0004_quota_and_usage_ledger -> 0005_monitoring_role_grants" \
+    "0005_monitoring_role_grants -> 0006_model_registry"; do
     if ! printf "%s\n" "${ALEMBIC_HISTORY}" | grep -qF "${chain_link}"; then
         echo "ERROR: Expected Alembic chain link missing: ${chain_link}" >&2
         exit 1
@@ -63,7 +64,7 @@ for chain_link in \
 done
 "${COMPOSE_DEMO[@]}" exec -T \
     -e "MIGRATION_DATABASE_URL=${MIGRATION_DATABASE_URL}" \
-    fastapi alembic current | grep -qE "(0002_auth_rbac_users|0003_api_keys|0004_quota_and_usage_ledger|0005_monitoring_role_grants) \(head\)"
+    fastapi alembic current | grep -qE "(0002_auth_rbac_users|0003_api_keys|0004_quota_and_usage_ledger|0005_monitoring_role_grants|0006_model_registry) \(head\)"
 
 echo "[2/8] Verifying non-root Nginx frontend container (UID 101), port 3001, and edge_net-only isolation..."
 FRONTEND_CID="$("${COMPOSE_DEMO[@]}" ps -q frontend)"

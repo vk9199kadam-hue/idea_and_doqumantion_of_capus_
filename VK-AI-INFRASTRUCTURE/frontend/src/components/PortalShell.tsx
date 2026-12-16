@@ -4,6 +4,7 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  Cpu,
   Gauge,
   KeyRound,
   LayoutDashboard,
@@ -41,6 +42,7 @@ export const PortalShell: React.FC = () => {
     { to: "/admin/users", label: "User Directory", icon: Users, show: user.role === "admin" },
     { to: "/admin/api-keys", label: "Service Keys", icon: Server, show: user.role === "admin" },
     { to: "/admin/quotas", label: "Quota Governance", icon: Gauge, show: user.role === "admin" },
+    { to: "/admin/models", label: "Model Registry", icon: Cpu, show: user.role === "admin" },
     { to: "/admin/audit-logs", label: "Audit Logs", icon: ScrollText, show: user.role === "admin" },
     { to: "/admin/system", label: "System Health", icon: Activity, show: user.role === "admin" },
   ].filter((item) => item.show);

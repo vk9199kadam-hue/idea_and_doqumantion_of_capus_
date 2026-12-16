@@ -480,7 +480,7 @@ if outcome == "unknown" then
     return {"MARKED_UNKNOWN", "unknown", reserved_total, res_epoch}
 end
 
-if status ~= "RESERVED" then
+if not (status == "RESERVED" or (status == "UNKNOWN" and allow_expired_recovery)) then
     return {"STATE_CONFLICT", status, 0, res_epoch}
 end
 
@@ -590,6 +590,46 @@ redis.call(
 )
 
 return {"RECONCILED", outcome, actual_total, res_epoch}
+"""
+
+
+_EXTEND_LEASE_LUA = """
+local epoch_key = KEYS[1]
+local res_key = KEYS[2]
+
+local current_epoch = tonumber(redis.call("GET", epoch_key) or "1")
+if redis.call("EXISTS", res_key) == 0 then
+    return {"NOT_FOUND", 0, current_epoch}
+end
+
+local now_ms = tonumber(ARGV[1])
+local lease_seconds = tonumber(ARGV[2])
+local expected_epoch = tonumber(ARGV[3])
+local res_ttl_seconds = tonumber(ARGV[4])
+
+local status = redis.call("HGET", res_key, "status") or ""
+local res_epoch = tonumber(redis.call("HGET", res_key, "epoch") or "0")
+local orig_epoch = tonumber(redis.call("HGET", res_key, "orig_epoch") or tostring(res_epoch))
+
+if status ~= "RESERVED" then
+    return {"STATE_CONFLICT", 0, res_epoch}
+end
+if res_epoch ~= current_epoch then
+    return {"EPOCH_MISMATCH", 0, current_epoch}
+end
+if expected_epoch > 0 and expected_epoch ~= res_epoch and expected_epoch ~= orig_epoch then
+    return {"EPOCH_MISMATCH", 0, res_epoch}
+end
+
+local new_lease_ms = now_ms + (lease_seconds * 1000)
+local existing_lease_ms = tonumber(redis.call("HGET", res_key, "lease_expires_ms") or "0")
+if existing_lease_ms > new_lease_ms then
+    new_lease_ms = existing_lease_ms
+end
+
+redis.call("HSET", res_key, "lease_expires_ms", tostring(new_lease_ms), "updated_ms", tostring(now_ms))
+redis.call("EXPIRE", res_key, res_ttl_seconds)
+return {"EXTENDED", new_lease_ms, res_epoch}
 """
 
 
@@ -934,6 +974,42 @@ async def settle_quota(
         epoch=epoch,
         conflict_reason=code,
     )
+
+
+async def extend_quota_lease(
+    redis_client: Redis | None,
+    *,
+    request_id: str,
+    lease_seconds: int,
+    expected_epoch: int = 0,
+    now: datetime | None = None,
+    namespace: str = "quota",
+) -> bool:
+    """Extend an active Redis reservation lease while inference/streaming continues."""
+    if redis_client is None or lease_seconds < 1:
+        return False
+
+    _validate_safe_id(request_id, "request_id")
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_ms = int(now_utc.timestamp() * 1000)
+    clean_ns = _ns_prefix(namespace)
+    res_ttl_seconds = max(int(lease_seconds) + 3600, 86400)
+    try:
+        raw = await redis_client.eval(
+            _EXTEND_LEASE_LUA,
+            2,
+            quota_epoch_key(clean_ns),
+            quota_reservation_key(request_id, clean_ns),
+            now_ms,
+            int(lease_seconds),
+            int(expected_epoch),
+            res_ttl_seconds,
+        )
+    except RedisError as exc:
+        logger.warning("Failed extending Redis quota lease for %s (%s).", request_id, type(exc).__name__)
+        return False
+
+    return isinstance(raw, (list, tuple)) and len(raw) >= 1 and str(raw[0]) == "EXTENDED"
 
 
 @dataclass(frozen=True)

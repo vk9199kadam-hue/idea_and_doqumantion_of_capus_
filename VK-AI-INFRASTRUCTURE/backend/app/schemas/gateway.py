@@ -1,7 +1,7 @@
 """Standardized request, response, and error schemas for the LiteLLM gateway client."""
 
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 GatewayErrorType = Literal[
     "invalid_model",
@@ -24,13 +24,34 @@ class GatewayChatRequest(BaseModel):
     model: str = Field(..., min_length=1, max_length=128)
     messages: list[ChatMessage] = Field(..., min_length=1)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    top_p: float | None = Field(default=None, ge=0.0, le=1.0)
     max_tokens: int | None = Field(default=None, ge=1, le=32768)
     max_completion_tokens: int | None = Field(default=None, ge=1, le=32768)
+    stream: bool = False
+    stop: str | list[str] | None = None
+    presence_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
+    frequency_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
     reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None = Field(
         default=None
     )
     request_id: str | None = Field(default=None, max_length=128)
     trace_id: str | None = Field(default=None, max_length=128)
+
+    @field_validator("stop")
+    @classmethod
+    def _validate_stop(cls, v: str | list[str] | None) -> str | list[str] | None:
+        if v is None:
+            return None
+        if isinstance(v, str):
+            if not v or len(v) > 256:
+                raise ValueError("stop sequence must be 1..256 characters.")
+            return v
+        if not v or len(v) > 4:
+            raise ValueError("stop list must contain 1..4 sequences.")
+        for item in v:
+            if not isinstance(item, str) or not item or len(item) > 256:
+                raise ValueError("Each stop sequence must be 1..256 characters.")
+        return v
 
     def effective_max_tokens(self, default_max_tokens: int) -> int:
         """Normalize max_tokens and max_completion_tokens to one effective bound."""

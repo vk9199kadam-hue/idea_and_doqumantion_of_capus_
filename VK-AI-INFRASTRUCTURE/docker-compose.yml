@@ -150,6 +150,14 @@ services:
       QUOTA_ROLE_ADMIN_DAILY_TOKENS: ${QUOTA_ROLE_ADMIN_DAILY_TOKENS:-500000}
       QUOTA_ROLE_ADMIN_MONTHLY_TOKENS: ${QUOTA_ROLE_ADMIN_MONTHLY_TOKENS:-5000000}
       QUOTA_ROLE_ADMIN_MAX_OUTPUT_TOKENS: ${QUOTA_ROLE_ADMIN_MAX_OUTPUT_TOKENS:-4096}
+      # Phase H2: Dynamic Model Registry & External vLLM SSRF Policy (no LITELLM_ADMIN_KEY / SALT_KEY)
+      EXTERNAL_VLLM_ALLOWED_CIDRS: ${EXTERNAL_VLLM_ALLOWED_CIDRS:-}
+      EXTERNAL_VLLM_ALLOWED_PORTS: ${EXTERNAL_VLLM_ALLOWED_PORTS:-443,8000,8443}
+      EXTERNAL_VLLM_ALLOW_HTTP: ${EXTERNAL_VLLM_ALLOW_HTTP:-false}
+      MODEL_HEALTH_CHECK_TIMEOUT_SECONDS: ${MODEL_HEALTH_CHECK_TIMEOUT_SECONDS:-3.0}
+      MODEL_HEALTH_CHECK_MIN_INTERVAL_SECONDS: ${MODEL_HEALTH_CHECK_MIN_INTERVAL_SECONDS:-15}
+      LLM_EGRESS_PROXY_URL: ${LLM_EGRESS_PROXY_URL:-http://llm_egress_proxy:8098}
+      VLLM_API_KEY: ${VLLM_API_KEY:-}
     ports:
       - "127.0.0.1:8000:8000"
     networks:
@@ -188,6 +196,39 @@ services:
       retries: 5
       start_period: 10s
 
+  llm_egress_proxy:
+    build:
+      context: ./llm_egress_proxy
+      dockerfile: Dockerfile
+    profiles: ["laptop", "nvidia"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      EGRESS_PROXY_BIND_HOST: "0.0.0.0"
+      EGRESS_PROXY_PORT: "8098"
+      EXTERNAL_VLLM_ALLOWED_CIDRS: ${EXTERNAL_VLLM_ALLOWED_CIDRS:-}
+      EXTERNAL_VLLM_ALLOWED_PORTS: ${EXTERNAL_VLLM_ALLOWED_PORTS:-443,8000,8443}
+      EXTERNAL_VLLM_ALLOW_HTTP: ${EXTERNAL_VLLM_ALLOW_HTTP:-false}
+    networks:
+      - gateway_net
+      - llm_egress_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8098/_egress_health', timeout=2)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
   litellm:
     image: ghcr.io/berriai/litellm:main-stable@sha256:81d3e9bd0f7f2009b8da0fcf2c047f8b83b1dabbd040e62db613cb43ea597bed
     profiles: ["laptop", "nvidia"]
@@ -195,9 +236,16 @@ services:
     depends_on:
       litellm_db:
         condition: service_healthy
+      llm_egress_proxy:
+        condition: service_healthy
     environment:
       DATABASE_URL: ${LITELLM_DATABASE_URL:?LITELLM_DATABASE_URL is required}
       LITELLM_MASTER_KEY: ${LITELLM_ADMIN_KEY:?LITELLM_ADMIN_KEY is required}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?LITELLM_SALT_KEY is required}
+      STORE_MODEL_IN_DB: "True"
+      HTTP_PROXY: http://llm_egress_proxy:8098
+      HTTPS_PROXY: http://llm_egress_proxy:8098
+      NO_PROXY: mock_llm,ollama,vllm,litellm_db,localhost,127.0.0.1
       LITELLM_TELEMETRY: "False"
       DO_NOT_TRACK: "1"
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
@@ -219,6 +267,46 @@ services:
       timeout: 5s
       retries: 10
       start_period: 180s
+
+  litellm_sync:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    profiles: ["laptop", "nvidia"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      LITELLM_BASE_URL: ${LITELLM_BASE_URL:-http://litellm:4000}
+      LITELLM_ADMIN_KEY: ${LITELLM_ADMIN_KEY:?LITELLM_ADMIN_KEY is required}
+      ALLOWED_GATEWAY_MODELS: ${ALLOWED_GATEWAY_MODELS:-vk-campus-default,vk-campus-fast,vk-campus-reasoning}
+      EXTERNAL_VLLM_ALLOWED_CIDRS: ${EXTERNAL_VLLM_ALLOWED_CIDRS:-}
+      EXTERNAL_VLLM_ALLOWED_PORTS: ${EXTERNAL_VLLM_ALLOWED_PORTS:-443,8000,8443}
+      EXTERNAL_VLLM_ALLOW_HTTP: ${EXTERNAL_VLLM_ALLOW_HTTP:-false}
+      LITELLM_SYNC_INTERVAL_SECONDS: ${LITELLM_SYNC_INTERVAL_SECONDS:-15}
+      LITELLM_READ_TIMEOUT_SECONDS: ${LITELLM_READ_TIMEOUT_SECONDS:-120.0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      VLLM_API_KEY: ${VLLM_API_KEY:-}
+    command: ["python", "-m", "app.sync_models"]
+    networks:
+      - control_net
+      - gateway_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import pathlib, sys; sys.exit(0 if 'sync_models' in pathlib.Path('/proc/1/cmdline').read_text(errors='ignore') else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   mock_llm:
     build:
@@ -283,6 +371,9 @@ networks:
   litellm_db_net:
     driver: bridge
     internal: true
+  llm_egress_net:
+    driver: bridge
+    internal: false
   monitoring_net:
     driver: bridge
     internal: true

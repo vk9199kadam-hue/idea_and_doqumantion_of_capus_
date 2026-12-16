@@ -23,6 +23,7 @@ from app.core.config import Settings, get_settings
 from app.database.session import get_db_session
 from app.models.api_keys import ApiKey, ApiKeyStatus, ApiKeyTier
 from app.models.auth import User
+from app.services.model_registry import filter_caller_models, resolve_callable_models_context
 from app.schemas.api_keys import (
     DEFAULT_TIER2_EXPIRY_DAYS,
     MAX_TIER2_ACTIVE_KEYS_PER_USER,
@@ -70,9 +71,17 @@ def _resolve_effective_status(record: ApiKey, now: datetime) -> tuple[str, bool]
 
 
 def _compute_tier2_effective_models(
-    record: ApiKey, user: User, settings: Settings
+    record: ApiKey,
+    user: User,
+    settings: Settings,
+    *,
+    role_allowed_override: set[str] | list[str] | None = None,
 ) -> list[str]:
-    role_allowed = set(get_allowed_models_for_user(user, settings))
+    role_allowed = (
+        set(role_allowed_override)
+        if role_allowed_override is not None
+        else set(get_allowed_models_for_user(user, settings))
+    )
     if record.allowed_models is None:
         return sorted(role_allowed)
     return sorted(m for m in record.allowed_models if m in role_allowed and m != "*")
@@ -84,6 +93,7 @@ def _to_user_api_key_item(
     settings: Settings,
     *,
     now: datetime | None = None,
+    role_allowed_override: set[str] | list[str] | None = None,
 ) -> UserApiKeyItemResponse:
     ts = now or datetime.now(timezone.utc)
     effective_status, is_expired = _resolve_effective_status(record, ts)
@@ -105,7 +115,9 @@ def _to_user_api_key_item(
         name=record.name,
         description=record.description,
         allowed_models=list(record.allowed_models) if record.allowed_models is not None else None,
-        effective_allowed_models=_compute_tier2_effective_models(record, owner, settings),
+        effective_allowed_models=_compute_tier2_effective_models(
+            record, owner, settings, role_allowed_override=role_allowed_override
+        ),
         expires_at=record.expires_at,
         last_used_at=record.last_used_at,
         revoked_at=record.revoked_at,
@@ -116,7 +128,12 @@ def _to_user_api_key_item(
 
 
 def _validate_tier2_allowed_models(
-    requested_models: list[str] | None, user: User, settings: Settings
+    requested_models: list[str] | None,
+    user: User,
+    settings: Settings,
+    *,
+    deployed_override: set[str] | tuple[str, ...] | None = None,
+    role_allowed_override: set[str] | list[str] | None = None,
 ) -> list[str] | None:
     if requested_models is None:
         return None
@@ -127,8 +144,16 @@ def _validate_tier2_allowed_models(
             message="allowed_models cannot be an empty list; omit it or pass null to use your role policy.",
         )
 
-    deployed = settings.parsed_allowed_gateway_models
-    role_allowed = set(get_allowed_models_for_user(user, settings))
+    deployed = (
+        set(deployed_override)
+        if deployed_override is not None
+        else set(settings.parsed_allowed_gateway_models)
+    )
+    role_allowed = (
+        set(role_allowed_override)
+        if role_allowed_override is not None
+        else set(get_allowed_models_for_user(user, settings))
+    )
     normalized: list[str] = []
     seen: set[str] = set()
     for raw_model in requested_models:
@@ -193,7 +218,20 @@ async def create_personal_api_key(
 ) -> UserApiKeyCreateResponse:
     """Create a personal Tier 2 API key under user-row locking (max 10 active, default 90d expiry)."""
     now = datetime.now(timezone.utc)
-    allowed_models = _validate_tier2_allowed_models(body.allowed_models, ctx.user, settings)
+    deployed_aliases, _, restricted_aliases = await resolve_callable_models_context(db, settings)
+    role_allowed = filter_caller_models(
+        user=ctx.user,
+        deployed_aliases=deployed_aliases,
+        student_restricted_aliases=restricted_aliases,
+        key_allowed_models=None,
+    )
+    allowed_models = _validate_tier2_allowed_models(
+        body.allowed_models,
+        ctx.user,
+        settings,
+        deployed_override=deployed_aliases,
+        role_allowed_override=role_allowed,
+    )
     expires_at = _resolve_tier2_expiry(body, now)
 
     # Serialize concurrent creations per owner to strictly enforce MAX_TIER2_ACTIVE_KEYS_PER_USER.
@@ -275,7 +313,9 @@ async def create_personal_api_key(
     await db.commit()
     await db.refresh(record)
 
-    item = _to_user_api_key_item(record, ctx.user, settings, now=now)
+    item = _to_user_api_key_item(
+        record, ctx.user, settings, now=now, role_allowed_override=role_allowed
+    )
     return UserApiKeyCreateResponse(**item.model_dump(), api_key=raw_key)
 
 
@@ -347,8 +387,20 @@ async def list_personal_api_keys(
         .scalars()
         .all()
     )
+    deployed_aliases, _, restricted_aliases = await resolve_callable_models_context(db, settings)
+    role_allowed = filter_caller_models(
+        user=ctx.user,
+        deployed_aliases=deployed_aliases,
+        student_restricted_aliases=restricted_aliases,
+        key_allowed_models=None,
+    )
     return UserApiKeyPageResponse(
-        items=[_to_user_api_key_item(r, ctx.user, settings, now=now) for r in rows],
+        items=[
+            _to_user_api_key_item(
+                r, ctx.user, settings, now=now, role_allowed_override=role_allowed
+            )
+            for r in rows
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -378,7 +430,16 @@ async def get_personal_api_key_detail(
             error_type="api_key_not_found",
             message="API key not found.",
         )
-    return _to_user_api_key_item(record, ctx.user, settings)
+    deployed_aliases, _, restricted_aliases = await resolve_callable_models_context(db, settings)
+    role_allowed = filter_caller_models(
+        user=ctx.user,
+        deployed_aliases=deployed_aliases,
+        student_restricted_aliases=restricted_aliases,
+        key_allowed_models=None,
+    )
+    return _to_user_api_key_item(
+        record, ctx.user, settings, role_allowed_override=role_allowed
+    )
 
 
 @router.post("/{key_id}/revoke", response_model=UserApiKeyItemResponse)
@@ -447,4 +508,13 @@ async def revoke_personal_api_key(
     )
     await db.commit()
     await db.refresh(record)
-    return _to_user_api_key_item(record, ctx.user, settings, now=now)
+    deployed_aliases, _, restricted_aliases = await resolve_callable_models_context(db, settings)
+    role_allowed = filter_caller_models(
+        user=ctx.user,
+        deployed_aliases=deployed_aliases,
+        student_restricted_aliases=restricted_aliases,
+        key_allowed_models=None,
+    )
+    return _to_user_api_key_item(
+        record, ctx.user, settings, now=now, role_allowed_override=role_allowed
+    )

@@ -432,3 +432,106 @@ export interface QuotaReconcileResponse {
   journal_entries_replayed: number;
   superseded_outbox_count: number;
 }
+
+export type ModelProviderType = "mock_llm" | "ollama" | "docker_vllm" | "external_vllm";
+export type ModelScope = "campus" | "demo" | "internal";
+export type ModelSyncStatus = "pending" | "synced" | "failed" | "drifted" | "disabled";
+export type ModelHealthStatus = "unknown" | "healthy" | "degraded" | "unavailable";
+
+export interface ModelRegistryItem {
+  id: string;
+  alias: string;
+  display_name: string;
+  provider_type: ModelProviderType;
+  upstream_model_id: string;
+  api_base: string;
+  secret_ref: string | null;
+  has_secret_ref: boolean;
+  context_length: number;
+  max_output_tokens: number;
+  supports_streaming: boolean;
+  supports_reasoning: boolean;
+  supports_tools: boolean;
+  student_allowed: boolean;
+  scope: ModelScope;
+  is_active: boolean;
+  is_default: boolean;
+  config_version: number;
+  sync_status: ModelSyncStatus;
+  synced_config_version: number | null;
+  is_drifted: boolean;
+  litellm_model_id: string | null;
+  last_synced_at: string | null;
+  last_sync_error: string | null;
+  health_status: ModelHealthStatus;
+  last_health_checked_at: string | null;
+  last_health_error: string | null;
+  deactivated_at: string | null;
+  created_by_user_id: string | null;
+  updated_by_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ModelRegistryListResponse {
+  items: ModelRegistryItem[];
+  total: number;
+  active_count: number;
+  synced_count: number;
+  drifted_count: number;
+  failed_sync_count: number;
+}
+
+export interface ModelRegistryCreatePayload {
+  alias: string;
+  display_name: string;
+  provider_type: ModelProviderType;
+  upstream_model_id: string;
+  api_base: string;
+  secret_ref: string | null;
+  context_length: number;
+  max_output_tokens: number;
+  supports_streaming: boolean;
+  supports_reasoning: boolean;
+  supports_tools: boolean;
+  student_allowed: boolean;
+  scope: ModelScope;
+}
+
+export interface ModelRegistryUpdatePayload {
+  display_name?: string;
+  upstream_model_id?: string;
+  api_base?: string;
+  secret_ref?: string | null;
+  clear_secret_ref?: boolean;
+  context_length?: number;
+  max_output_tokens?: number;
+  supports_streaming?: boolean;
+  supports_reasoning?: boolean;
+  supports_tools?: boolean;
+  student_allowed?: boolean;
+}
+
+export interface ModelRegistryHealthResponse {
+  model: ModelRegistryItem;
+  probe_status_code: number | null;
+  rate_limited: boolean;
+}
+
+export interface ModelRegistryAuditItem {
+  id: string;
+  model_id: string;
+  model_alias: string;
+  config_version: number;
+  action: string;
+  actor_kind: string;
+  actor_user_id: string | null;
+  diff_summary: Record<string, unknown>;
+  client_ip: string | null;
+  created_at: string;
+}
+
+export interface ModelRegistryAuditListResponse {
+  items: ModelRegistryAuditItem[];
+  total: number;
+}

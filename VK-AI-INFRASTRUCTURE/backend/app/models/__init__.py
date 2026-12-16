@@ -3,6 +3,16 @@
 from app.models.api_keys import ApiKey, ApiKeyStatus, ApiKeyTier
 from app.models.auth import AuthAuditLog, RefreshSession, User, UserRole
 from app.models.base import Base, InfraMetadata
+from app.models.model_registry import (
+    ModelActorKind,
+    ModelAuditAction,
+    ModelHealthStatus,
+    ModelProviderType,
+    ModelRegistry,
+    ModelRegistryAuditLog,
+    ModelScope,
+    ModelSyncStatus,
+)
 from app.models.quotas import (
     InferenceRequest,
     InferenceRequestState,
@@ -23,6 +33,14 @@ __all__ = [
     "InferenceRequest",
     "InferenceRequestState",
     "InfraMetadata",
+    "ModelActorKind",
+    "ModelAuditAction",
+    "ModelHealthStatus",
+    "ModelProviderType",
+    "ModelRegistry",
+    "ModelRegistryAuditLog",
+    "ModelScope",
+    "ModelSyncStatus",
     "QuotaOutboxEvent",
     "QuotaOutboxStatus",
     "QuotaPolicy",

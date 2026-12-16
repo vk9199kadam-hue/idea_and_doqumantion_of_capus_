@@ -4,6 +4,7 @@ import { PortalShell } from "./components/PortalShell";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AdminApiKeysPage } from "./pages/AdminApiKeysPage";
 import { AdminAuditLogsPage } from "./pages/AdminAuditLogsPage";
+import { AdminModelsPage } from "./pages/AdminModelsPage";
 import { AdminQuotasPage } from "./pages/AdminQuotasPage";
 import { AdminSystemPage } from "./pages/AdminSystemPage";
 import { AdminUsersPage } from "./pages/AdminUsersPage";
@@ -77,6 +78,14 @@ export const AppRoutes: React.FC = () => (
         element={
           <RequireRole role="admin">
             <AdminQuotasPage />
+          </RequireRole>
+        }
+      />
+      <Route
+        path="/admin/models"
+        element={
+          <RequireRole role="admin">
+            <AdminModelsPage />
           </RequireRole>
         }
       />

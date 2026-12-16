@@ -46,6 +46,7 @@ from app.services.metrics import (
     get_metrics_registry,
     get_metrics_writer_state,
 )
+from app.services.model_registry import resolve_callable_models_context
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 _admin_dep = require_roles("admin")
@@ -625,8 +626,9 @@ async def get_system_overview(
     """Return sanitized infrastructure readiness, monitoring state, quota recovery, and user counts."""
     now = datetime.now(timezone.utc)
     timeout = min(2.0, max(0.5, float(settings.health_check_timeout_seconds)))
-    allowed_models = sorted(settings.parsed_allowed_gateway_models)
-    demo_mode = "vk-demo-qwen35" in allowed_models
+    deployed_aliases, _, _ = await resolve_callable_models_context(db, settings)
+    allowed_models = sorted(deployed_aliases)
+    demo_mode = "vk-demo-qwen35" in deployed_aliases
 
     pg_started = time.perf_counter()
     postgres_status = "down"

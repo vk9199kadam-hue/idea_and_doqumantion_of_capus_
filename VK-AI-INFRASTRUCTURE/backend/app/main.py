@@ -5,17 +5,21 @@ from contextlib import asynccontextmanager
 import logging
 import time
 from fastapi import FastAPI, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.admin import router as admin_router
 from app.api.admin_api_keys import router as admin_api_keys_router
+from app.api.admin_models import router as admin_models_router
 from app.api.admin_quotas import router as admin_quotas_router
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.gateway_dev import router as gateway_dev_router
 from app.api.health import router as health_router
 from app.api.monitoring import router as monitoring_router
+from app.api.openai_v1 import router as openai_v1_router
 from app.api.portal import router as portal_router
 from app.api.usage import router as usage_router
 from app.api.user_api_keys import router as user_api_keys_router
@@ -120,15 +124,63 @@ def create_app() -> FastAPI:
             or path.startswith("/api/v1/user/api-keys")
             or path.startswith("/api/v1/user/usage")
             or path.startswith("/api/v1/admin/quotas")
+            or path.startswith("/api/v1/admin/models")
             or path.startswith("/api/v1/admin/usage")
             or path.startswith("/api/v1/admin/monitoring")
+            or path.startswith("/v1/")
         ):
-            response.headers["Cache-Control"] = "no-store"
+            if "no-store" not in response.headers.get("Cache-Control", "").lower():
+                response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
         return response
 
+    @application.exception_handler(RequestValidationError)
+    async def _validation_error_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        if request.url.path.startswith("/v1/"):
+            first_err = exc.errors()[0] if exc.errors() else {}
+            loc = first_err.get("loc") or ()
+            param = str(loc[-1]) if loc else None
+            msg = str(first_err.get("msg") or "Invalid request parameters.")
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": msg if not param else f"{param}: {msg}",
+                        "type": "invalid_request_error",
+                        "param": param,
+                        "code": "invalid_request",
+                    }
+                },
+            )
+        return await request_validation_exception_handler(request, exc)
+
     @application.exception_handler(Step4APIError)
-    async def _step4_api_error_handler(_request: Request, exc: Step4APIError) -> JSONResponse:
+    async def _step4_api_error_handler(request: Request, exc: Step4APIError) -> JSONResponse:
+        if request.url.path.startswith("/v1/"):
+            if exc.status_code == 401:
+                oai_type = "authentication_error"
+            elif exc.status_code == 403:
+                oai_type = "permission_error"
+            elif exc.status_code == 429:
+                oai_type = "rate_limit_exceeded"
+            elif exc.status_code >= 500:
+                oai_type = "server_error"
+            else:
+                oai_type = "invalid_request_error"
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={
+                    "error": {
+                        "message": exc.message,
+                        "type": oai_type,
+                        "param": None,
+                        "code": exc.error_type,
+                    }
+                },
+                headers=exc.headers,
+            )
         return JSONResponse(
             status_code=exc.status_code,
             content={
@@ -145,9 +197,11 @@ def create_app() -> FastAPI:
     application.include_router(auth_router)
     application.include_router(portal_router)
     application.include_router(chat_router)
+    application.include_router(openai_v1_router)
     application.include_router(admin_router)
     application.include_router(monitoring_router)
     application.include_router(admin_api_keys_router)
+    application.include_router(admin_models_router)
     application.include_router(admin_quotas_router)
     application.include_router(user_api_keys_router)
     application.include_router(usage_router)
