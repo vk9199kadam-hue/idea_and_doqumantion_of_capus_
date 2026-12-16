@@ -1,7 +1,7 @@
 """Pydantic schemas for Step 4 administrator user management and audit endpoints."""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 import uuid
 from pydantic import BaseModel, EmailStr, Field
 
@@ -94,10 +94,52 @@ class AuditLogsPageResponse(BaseModel):
     page_size: int
 
 
+ServiceHealthStatus = Literal["healthy", "degraded", "unavailable", "disabled", "unknown"]
+
+
+class ServiceStatusEntry(BaseModel):
+    """Sanitized status entry for a core, inference, or monitoring component."""
+
+    name: str
+    status: ServiceHealthStatus
+    category: Literal["core", "inference", "monitoring"]
+    reason: str | None = None
+    latency_ms: float | None = None
+
+
+class QuotaRecoveryOverview(BaseModel):
+    """Sanitized Step 6 quota recovery, outbox backlog, and UNKNOWN request metrics."""
+
+    outbox_pending: int = 0
+    outbox_dead_letter: int = 0
+    outbox_oldest_pending_age_seconds: float = 0.0
+    inference_unknown: int = 0
+    inference_in_flight: int = 0
+    inference_stale: int = 0
+    worker_last_iteration_at: datetime | None = None
+    last_reconciliation_at: datetime | None = None
+    last_reconciliation_outcome: str | None = None
+
+
+class MetricsCollectionOverview(BaseModel):
+    """Status of FastAPI Alternative B atomic textfile metrics collection."""
+
+    enabled: bool
+    status: ServiceHealthStatus
+    freshness_limit_seconds: int
+    file_exists: bool
+    file_age_seconds: float | None = None
+    last_success_at: datetime | None = None
+    last_error: str | None = None
+    failure_count: int = 0
+
+
 class AdminSystemOverviewResponse(BaseModel):
     """Admin-only sanitized infrastructure health and active gateway configuration overview."""
 
     status: str
+    health_status: Literal["healthy", "degraded", "unavailable"] = "healthy"
+    last_checked_at: datetime
     postgres: str
     redis: str
     litellm: str
@@ -106,3 +148,18 @@ class AdminSystemOverviewResponse(BaseModel):
     total_users: int
     active_users: int
     active_refresh_sessions: int
+    degraded_reasons: list[str] = Field(default_factory=list)
+    core_services: list[ServiceStatusEntry] = Field(default_factory=list)
+    inference_backends: list[ServiceStatusEntry] = Field(default_factory=list)
+    monitoring_services: list[ServiceStatusEntry] = Field(default_factory=list)
+    quota_recovery: QuotaRecoveryOverview
+    metrics_collection: MetricsCollectionOverview
+    grafana_launch_path: str = "/grafana/"
+
+
+class GrafanaSessionResponse(BaseModel):
+    """Sanitized response after issuing a short-lived HttpOnly Grafana proxy cookie."""
+
+    status: str
+    expires_in: int
+    grafana_path: str

@@ -1,0 +1,290 @@
+# VK Campus AI — Step 7.4 Prometheus Alert Rules (Verified Active & FastAPI Metrics)
+#
+# Infrastructure rules cover Prometheus, metrics_bridge (fastapi_metrics), PostgreSQL,
+# Redis, and Alertmanager; FastAPI service/gateway/quota rules use only verified vk_* metrics.
+
+groups:
+  - name: vk_monitoring_availability
+    rules:
+      - alert: MonitoringTargetDown
+        expr: up{job=~"prometheus|fastapi_metrics|postgres_exporter|redis_exporter|alertmanager"} == 0
+        for: 1m
+        labels:
+          severity: warning
+          category: monitoring_system
+        annotations:
+          summary: "Monitoring target {{ $labels.job }} is down"
+          description: "Prometheus cannot scrape active monitoring target {{ $labels.job }} ({{ $labels.instance }}) for over 1 minute."
+          remediation: "Check container health and logs for {{ $labels.job }} on monitoring_net; verify exporter network connectivity."
+
+      - alert: PrometheusConfigReloadFailed
+        expr: prometheus_config_last_reload_successful == 0
+        for: 2m
+        labels:
+          severity: warning
+          category: monitoring_system
+        annotations:
+          summary: "Prometheus configuration reload failed"
+          description: "Prometheus failed to reload prometheus.yml or alerts.yml cleanly."
+          remediation: "Run promtool check config and promtool check rules against monitoring/prometheus/."
+
+      - alert: AlertmanagerConfigReloadFailed
+        expr: alertmanager_config_last_reload_successful == 0
+        for: 2m
+        labels:
+          severity: warning
+          category: monitoring_system
+        annotations:
+          summary: "Alertmanager configuration reload failed"
+          description: "Alertmanager failed to reload alertmanager.yml cleanly."
+          remediation: "Run amtool check-config monitoring/alertmanager/alertmanager.yml and inspect alertmanager logs."
+
+      - alert: PrometheusTSDBCompactionFailed
+        expr: increase(prometheus_tsdb_compactions_failed_total[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+          category: monitoring_system
+        annotations:
+          summary: "Prometheus TSDB compaction errors detected"
+          description: "Prometheus reported {{ $value }} TSDB compaction failures in the last 15 minutes."
+          remediation: "Inspect disk space on vk_prometheus_data volume and Prometheus container logs."
+
+      - alert: AlertmanagerNotificationsFailing
+        expr: increase(alertmanager_notifications_failed_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+          category: monitoring_system
+        annotations:
+          summary: "Alertmanager notification delivery errors"
+          description: "Alertmanager failed {{ $value }} notification attempts in the last 10 minutes."
+          remediation: "Inspect Alertmanager receiver configuration and container logs."
+
+  - name: vk_postgres_health
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: core_infrastructure
+        annotations:
+          summary: "PostgreSQL database is unreachable by postgres_exporter"
+          description: "pg_up is 0 for {{ $labels.instance }}; postgres_exporter cannot connect to PostgreSQL."
+          remediation: "Verify vk-ai-infrastructure-postgres-1 health, postgres_exporter_net membership, and vk_monitoring_user credentials."
+
+      - alert: PostgresExporterScrapeErrors
+        expr: pg_exporter_last_scrape_error == 1
+        for: 2m
+        labels:
+          severity: warning
+          category: monitoring_system
+        annotations:
+          summary: "PostgreSQL exporter scrape error"
+          description: "postgres_exporter reported an internal scrape failure while querying PostgreSQL stats."
+          remediation: "Check postgres_exporter logs and verify vk_monitoring_user pg_monitor permissions."
+
+      - alert: PostgresHighConnectionUtilization
+        expr: (sum by (instance) (pg_stat_activity_count) / on(instance) group_left() pg_settings_max_connections) > 0.80
+        for: 5m
+        labels:
+          severity: warning
+          category: core_infrastructure
+        annotations:
+          summary: "PostgreSQL connection utilization above 80%"
+          description: "Active/idle connections on {{ $labels.instance }} exceeded 80% of max_connections for 5 minutes."
+          remediation: "Inspect pg_stat_activity by application user and review DB_POOL_SIZE / DB_MAX_OVERFLOW."
+
+      - alert: PostgresDeadlocksDetected
+        expr: increase(pg_stat_database_deadlocks{datname="vk_ai_db"}[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+          category: core_infrastructure
+        annotations:
+          summary: "PostgreSQL deadlocks detected in vk_ai_db"
+          description: "{{ $value }} database deadlocks occurred in vk_ai_db over the last 5 minutes."
+          remediation: "Inspect PostgreSQL and FastAPI logs for lock-ordering contention."
+
+  - name: vk_redis_health
+    rules:
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: core_infrastructure
+        annotations:
+          summary: "Redis is unreachable by redis_exporter"
+          description: "redis_up is 0 for {{ $labels.instance }}; redis_exporter cannot reach Redis."
+          remediation: "Verify vk-ai-infrastructure-redis-1 health, redis_exporter_net membership, and REDIS_PASSWORD."
+
+      - alert: RedisHighMemoryUtilization
+        expr: (redis_memory_used_bytes / redis_memory_max_bytes) > 0.85 and redis_memory_max_bytes > 0
+        for: 5m
+        labels:
+          severity: warning
+          category: core_infrastructure
+        annotations:
+          summary: "Redis memory usage above 85% of maxmemory"
+          description: "Redis used memory exceeded 85% of configured maxmemory on {{ $labels.instance }}."
+          remediation: "Inspect Redis keyspace TTLs (rate-limit, revocation, quota reservation keys) and memory limit."
+
+      - alert: RedisRejectedConnections
+        expr: increase(redis_rejected_connections_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          category: core_infrastructure
+        annotations:
+          summary: "Redis rejected client connections"
+          description: "Redis rejected {{ $value }} connection attempts in the last 5 minutes."
+          remediation: "Check Redis maxclients and FastAPI Redis connection pooling."
+
+      - alert: RedisBlockedClientsSustained
+        expr: redis_blocked_clients > 10
+        for: 5m
+        labels:
+          severity: warning
+          category: core_infrastructure
+        annotations:
+          summary: "Sustained blocked Redis clients detected"
+          description: "{{ $value }} Redis clients have been blocked for over 5 minutes."
+          remediation: "Inspect Redis client list and background queue consumers."
+
+      - alert: RedisAOFWriteFailed
+        expr: redis_aof_last_write_status == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: core_infrastructure
+        annotations:
+          summary: "Redis AOF persistence write failed"
+          description: "Redis reported redis_aof_last_write_status == 0."
+          remediation: "Check vk_redis_data disk space and Redis container logs immediately."
+
+  - name: vk_fastapi_service_health
+    rules:
+      - alert: FastAPIMetricsWriterDown
+        expr: vk_metrics_writer_up == 0 or (time() - vk_metrics_writer_last_success_timestamp_seconds) > 45
+        for: 1m
+        labels:
+          severity: warning
+          category: metrics_pipeline
+        annotations:
+          summary: "FastAPI atomic metrics writer is degraded or stale"
+          description: "vk_metrics_writer_up is 0 or metrics.prom has not updated within 45s."
+          remediation: "Inspect vk-ai-infrastructure-fastapi-1 logs and /var/lib/vk-metrics/metrics.prom permissions."
+
+      - alert: FastAPIDependencyDown
+        expr: vk_dependency_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: core_infrastructure
+        annotations:
+          summary: "FastAPI dependency {{ $labels.dependency }} is down"
+          description: "FastAPI reported vk_dependency_up{dependency='{{ $labels.dependency }}'} == 0 for over 1 minute."
+          remediation: "Inspect health and network connectivity for {{ $labels.dependency }}."
+
+      - alert: FastAPIHigh5xxRate
+        expr: (sum(rate(vk_http_requests_total{status_class="5xx"}[5m])) / clamp_min(sum(rate(vk_http_requests_total[5m])), 0.001)) > 0.05 and sum(increase(vk_http_requests_total{status_class="5xx"}[5m])) >= 3
+        for: 2m
+        labels:
+          severity: critical
+          category: fastapi_api
+        annotations:
+          summary: "Elevated FastAPI HTTP 5xx error rate"
+          description: "FastAPI 5xx ratio exceeded 5% with at least 3 failed requests over the last 5 minutes."
+          remediation: "Inspect vk-ai-infrastructure-fastapi-1 logs and downstream dependency health."
+
+      - alert: FastAPIHighRequestLatencyP95
+        expr: histogram_quantile(0.95, sum by (le, route_template) (rate(vk_http_request_duration_seconds_bucket{route_template!="/api/v1/chat/completions"}[5m]))) > 2.0
+        for: 5m
+        labels:
+          severity: warning
+          category: fastapi_api
+        annotations:
+          summary: "High FastAPI p95 latency on {{ $labels.route_template }}"
+          description: "Control-plane route {{ $labels.route_template }} p95 latency exceeded 2.0s over 5 minutes."
+          remediation: "Check PostgreSQL query duration, Redis latency, and FastAPI worker saturation."
+
+  - name: vk_gateway_and_quota_health
+    rules:
+      - alert: GatewayUpstreamErrorsSpike
+        expr: sum(increase(vk_gateway_upstream_errors_total[5m])) >= 3
+        for: 2m
+        labels:
+          severity: warning
+          category: ai_gateway
+        annotations:
+          summary: "LiteLLM upstream gateway errors spike"
+          description: "FastAPI recorded {{ $value }} upstream gateway errors in the last 5 minutes."
+          remediation: "Check litellm, mock_llm, and ollama container logs and model health."
+
+      - alert: AuthFailureSpike
+        expr: sum(increase(vk_auth_events_total{outcome=~"failure|throttled|blocked"}[5m])) >= 20
+        for: 2m
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: "Spike in failed, blocked, or throttled authentication events"
+          description: "FastAPI recorded {{ $value }} unsuccessful auth events across JWT, login, API keys, or Grafana proxy in 5m."
+          remediation: "Inspect Admin Audit Logs for brute-force IPs or misconfigured college service keys."
+
+      - alert: QuotaRejectionsElevated
+        expr: sum(increase(vk_quota_decisions_total{outcome=~"rejected_.*"}[5m])) >= 15
+        for: 5m
+        labels:
+          severity: warning
+          category: quota_engine
+        annotations:
+          summary: "Elevated quota 429 rejections"
+          description: "FastAPI rejected {{ $value }} inference requests due to RPM/TPM/daily/monthly quota limits in 5m."
+          remediation: "Inspect Admin Usage and Quotas views to determine legitimate traffic growth vs misbehaving clients."
+
+      - alert: QuotaOutboxDeadLetterDetected
+        expr: vk_quota_outbox_dead_letter > 0
+        for: 1m
+        labels:
+          severity: critical
+          category: quota_recovery
+        annotations:
+          summary: "Step 6 quota outbox dead-letter events present"
+          description: "{{ $value }} quota_outbox_events moved to dead_letter status and could not settle in Redis."
+          remediation: "Run or inspect Admin Quota Reconciliation and inspect FastAPI quota_recovery logs."
+
+      - alert: QuotaOutboxBacklogGrowing
+        expr: vk_quota_outbox_pending > 10 or vk_quota_outbox_oldest_pending_age_seconds > 120
+        for: 2m
+        labels:
+          severity: warning
+          category: quota_recovery
+        annotations:
+          summary: "Step 6 quota outbox backlog or aging events"
+          description: "Pending quota outbox backlog exceeded threshold (count or >120s oldest age)."
+          remediation: "Check Redis reachability and QuotaBackgroundWorkers progress."
+
+      - alert: InferenceUnknownRequestsDetected
+        expr: vk_inference_requests_unknown > 0
+        for: 1m
+        labels:
+          severity: warning
+          category: quota_recovery
+        annotations:
+          summary: "Ambiguous UNKNOWN inference requests detected"
+          description: "{{ $value }} Step 6 inference requests remain in UNKNOWN state with conservative reservation retained."
+          remediation: "Review UNKNOWN inference requests in Admin Quotas / System Health and reconcile after inspection."
+
+      - alert: QuotaWorkerStalled
+        expr: vk_quota_worker_last_iteration_timestamp_seconds > 0 and (time() - vk_quota_worker_last_iteration_timestamp_seconds) > 120
+        for: 2m
+        labels:
+          severity: warning
+          category: quota_recovery
+        annotations:
+          summary: "QuotaBackgroundWorkers loop appears stalled"
+          description: "QuotaBackgroundWorkers has not completed a sweep/outbox iteration in over 120 seconds."
+          remediation: "Inspect FastAPI worker logs and PostgreSQL/Redis connection health."

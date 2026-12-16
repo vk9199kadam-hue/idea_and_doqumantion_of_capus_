@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 import ipaddress
+import math
 import re
 from pydantic import SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -75,6 +76,100 @@ MAX_BOUND_TPM = 1_000_000_000
 MAX_BOUND_DAILY_TOKENS = 10_000_000_000
 MAX_BOUND_MONTHLY_TOKENS = 100_000_000_000
 MAX_BOUND_OUTPUT_TOKENS = 32_768
+
+_PROMETHEUS_DURATION_RE = re.compile(r"^([1-9]\d*)([hdwy])$")
+_DOCKER_MEMORY_RE = re.compile(r"^([1-9]\d*)([mMgG])$")
+_PG_IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+_FORBIDDEN_METRICS_PORTS = frozenset({8000, 3000, 3001, 4000, 5432, 6379, 8080, 9090})
+_FORBIDDEN_EXPORTER_ROLES = frozenset(
+    {"postgres", "vk_postgres_admin", "vk_migrator", "vk_app_user", "litellm_user"}
+)
+_FORBIDDEN_GRAFANA_USERS = frozenset({"admin", "root", "grafana", "user", "test", "postgres"})
+MIN_MONITORING_SECRET_BYTES = 16
+
+
+def validate_monitoring_secret_value(
+    raw_secret: str, env_name: str, *, required: bool = False
+) -> str:
+    """Validate optional/required monitoring secret without logging or echoing secret material."""
+    secret = raw_secret.strip()
+    if not secret:
+        if required:
+            raise ValueError(f"{env_name} must be configured.")
+        return ""
+
+    lowered = secret.lower()
+    if (
+        lowered in _EXACT_PLACEHOLDER_SECRETS
+        or any(marker in lowered for marker in _PLACEHOLDER_SECRET_MARKERS)
+        or len(set(secret)) < 6
+    ):
+        raise ValueError(
+            f"{env_name} contains a known placeholder or insufficient character variety."
+        )
+    if len(secret.encode("utf-8")) < MIN_MONITORING_SECRET_BYTES:
+        raise ValueError(
+            f"{env_name} must contain at least {MIN_MONITORING_SECRET_BYTES} bytes of secret material."
+        )
+    return secret
+
+
+def parse_strict_cpu_limit_env(value: object, field_name: str) -> float:
+    """Parse a positive finite Docker CPU limit (0.05..16.0), rejecting bools and NaN/Inf."""
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a numeric CPU limit, not a boolean.")
+    if isinstance(value, (int, float)):
+        parsed = float(value)
+    elif isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError(f"{field_name} must not be empty.")
+        try:
+            parsed = float(stripped)
+        except ValueError as exc:
+            raise ValueError(f"{field_name} must be a valid number.") from exc
+    else:
+        raise ValueError(f"{field_name} must be a valid number.")
+
+    if not math.isfinite(parsed) or parsed < 0.05 or parsed > 16.0:
+        raise ValueError(f"{field_name} must be finite and between 0.05 and 16.0 CPUs.")
+    return parsed
+
+
+def parse_docker_memory_limit_env(value: object, field_name: str) -> str:
+    """Parse a Docker Compose memory limit (e.g. '32m', '512m', '1g') within 16m..16384m."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a Docker memory size string (e.g. '256m').")
+    stripped = value.strip()
+    match = _DOCKER_MEMORY_RE.fullmatch(stripped)
+    if match is None:
+        raise ValueError(
+            f"{field_name} must be formatted like '128m' or '1g' with a positive integer."
+        )
+    amount = int(match.group(1), 10)
+    unit = match.group(2).lower()
+    megabytes = amount if unit == "m" else amount * 1024
+    if megabytes < 16 or megabytes > 16384:
+        raise ValueError(f"{field_name} must be between 16m and 16384m (16g).")
+    return f"{amount}{unit}"
+
+
+def parse_prometheus_retention_env(value: object, field_name: str) -> str:
+    """Parse Prometheus TSDB retention duration (1h..365d, e.g. '15d')."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a duration string (e.g. '15d').")
+    stripped = value.strip().lower()
+    match = _PROMETHEUS_DURATION_RE.fullmatch(stripped)
+    if match is None:
+        raise ValueError(
+            f"{field_name} must be a positive duration using h, d, w, or y units (e.g. '15d')."
+        )
+    amount = int(match.group(1), 10)
+    unit = match.group(2)
+    hours = amount * {"h": 1, "d": 24, "w": 168, "y": 8760}[unit]
+    if hours < 1 or hours > 8760:
+        raise ValueError(f"{field_name} must be between 1h and 365d (1y).")
+    return stripped
 
 
 @dataclass(frozen=True)
@@ -253,6 +348,35 @@ class Settings(BaseSettings):
     quota_role_admin_daily_tokens: int = 500_000
     quota_role_admin_monthly_tokens: int = 5_000_000
     quota_role_admin_max_output_tokens: int = 4096
+
+    # Step 7 (Phase 7.1): Monitoring, Observability & Exporter Settings
+    prometheus_retention_time: str = "15d"
+    metrics_enabled: bool = True
+    metrics_bind_host: str = "0.0.0.0"
+    metrics_internal_port: int = 9101
+    metrics_file_path: str = "/var/lib/vk-metrics/metrics.prom"
+    metrics_freshness_seconds: int = 30
+    postgres_exporter_user: str = "vk_monitoring_user"
+    postgres_exporter_password: SecretStr = SecretStr("")
+    grafana_admin_user: str = "vk_grafana_admin"
+    grafana_admin_password: SecretStr = SecretStr("")
+    grafana_proxy_session_ttl_seconds: int = 900
+    vk_gpu_monitoring_enabled: bool = False
+
+    metrics_bridge_cpu_limit: float = 0.10
+    metrics_bridge_memory_limit: str = "32m"
+    prometheus_cpu_limit: float = 0.50
+    prometheus_memory_limit: str = "512m"
+    grafana_cpu_limit: float = 0.50
+    grafana_memory_limit: str = "384m"
+    alertmanager_cpu_limit: float = 0.25
+    alertmanager_memory_limit: str = "128m"
+    postgres_exporter_cpu_limit: float = 0.25
+    postgres_exporter_memory_limit: str = "128m"
+    redis_exporter_cpu_limit: float = 0.25
+    redis_exporter_memory_limit: str = "96m"
+    dcgm_exporter_cpu_limit: float = 0.50
+    dcgm_exporter_memory_limit: str = "256m"
 
     @property
     def parsed_cors_origins(self) -> list[str]:
@@ -515,6 +639,156 @@ class Settings(BaseSettings):
                     f"{prefix}_MONTHLY_TOKENS must be >= {prefix}_DAILY_TOKENS."
                 )
         return self
+
+    @field_validator("prometheus_retention_time", mode="before")
+    @classmethod
+    def _validate_prometheus_retention(cls, value: object) -> str:
+        return parse_prometheus_retention_env(value, "PROMETHEUS_RETENTION_TIME")
+
+    @field_validator("metrics_enabled", "vk_gpu_monitoring_enabled", mode="before")
+    @classmethod
+    def _parse_step7_bools_strictly(cls, value: object, info: ValidationInfo) -> bool:
+        return parse_strict_bool_env(value, (info.field_name or "step7_bool").upper())
+
+    @field_validator("metrics_internal_port", "metrics_freshness_seconds", "grafana_proxy_session_ttl_seconds", mode="before")
+    @classmethod
+    def _parse_step7_ints_strictly(cls, value: object, info: ValidationInfo) -> int:
+        return parse_strict_int_env(value, (info.field_name or "step7_int").upper())
+
+    @field_validator("metrics_file_path")
+    @classmethod
+    def _validate_metrics_file_path(cls, value: str) -> str:
+        path = value.strip()
+        if not path.startswith("/") or any(ch.isspace() for ch in path) or ".." in path.split("/"):
+            raise ValueError(
+                "METRICS_FILE_PATH must be an absolute POSIX file path without '..' segments."
+            )
+        if not path.endswith(".prom"):
+            raise ValueError("METRICS_FILE_PATH must point to a .prom file.")
+        return path
+
+    @field_validator("metrics_freshness_seconds")
+    @classmethod
+    def _validate_metrics_freshness_seconds(cls, value: int) -> int:
+        if value < 5 or value > 300:
+            raise ValueError("METRICS_FRESHNESS_SECONDS must be between 5 and 300.")
+        return value
+
+    @field_validator("metrics_bind_host")
+    @classmethod
+    def _validate_metrics_bind_host(cls, value: str) -> str:
+        host = value.strip()
+        if not host or any(ch.isspace() for ch in host) or "://" in host or "/" in host:
+            raise ValueError("METRICS_BIND_HOST must be a valid host or IP bind address.")
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            if not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", host):
+                raise ValueError("METRICS_BIND_HOST must be a valid IP address or hostname.")
+        return host
+
+    @field_validator("metrics_internal_port")
+    @classmethod
+    def _validate_metrics_internal_port(cls, value: int) -> int:
+        if value < 1024 or value > 65535:
+            raise ValueError("METRICS_INTERNAL_PORT must be between 1024 and 65535.")
+        if value in _FORBIDDEN_METRICS_PORTS:
+            raise ValueError(
+                f"METRICS_INTERNAL_PORT ({value}) conflicts with reserved application or host port."
+            )
+        return value
+
+    @field_validator("grafana_proxy_session_ttl_seconds")
+    @classmethod
+    def _validate_grafana_proxy_session_ttl(cls, value: int) -> int:
+        if value < 60 or value > 3600:
+            raise ValueError("GRAFANA_PROXY_SESSION_TTL_SECONDS must be between 60 and 3600.")
+        return value
+
+    @field_validator("postgres_exporter_user")
+    @classmethod
+    def _validate_postgres_exporter_user(cls, value: str) -> str:
+        role = value.strip()
+        if _PG_IDENT_RE.fullmatch(role) is None:
+            raise ValueError("POSTGRES_EXPORTER_USER must be a lowercase PostgreSQL identifier.")
+        if role in _FORBIDDEN_EXPORTER_ROLES:
+            raise ValueError(
+                f"POSTGRES_EXPORTER_USER must be a dedicated monitoring role, not '{role}'."
+            )
+        return role
+
+    @field_validator("grafana_admin_user")
+    @classmethod
+    def _validate_grafana_admin_user(cls, value: str) -> str:
+        user = value.strip()
+        if len(user) < 4 or any(ch.isspace() for ch in user):
+            raise ValueError("GRAFANA_ADMIN_USER must be at least 4 characters with no spaces.")
+        if user.lower() in _FORBIDDEN_GRAFANA_USERS:
+            raise ValueError(
+                f"GRAFANA_ADMIN_USER must not use unsafe default username '{user}'."
+            )
+        return user
+
+    @field_validator(
+        "metrics_bridge_cpu_limit",
+        "prometheus_cpu_limit",
+        "grafana_cpu_limit",
+        "alertmanager_cpu_limit",
+        "postgres_exporter_cpu_limit",
+        "redis_exporter_cpu_limit",
+        "dcgm_exporter_cpu_limit",
+        mode="before",
+    )
+    @classmethod
+    def _validate_monitoring_cpu_limits(cls, value: object, info: ValidationInfo) -> float:
+        return parse_strict_cpu_limit_env(value, (info.field_name or "cpu_limit").upper())
+
+    @field_validator(
+        "metrics_bridge_memory_limit",
+        "prometheus_memory_limit",
+        "grafana_memory_limit",
+        "alertmanager_memory_limit",
+        "postgres_exporter_memory_limit",
+        "redis_exporter_memory_limit",
+        "dcgm_exporter_memory_limit",
+        mode="before",
+    )
+    @classmethod
+    def _validate_monitoring_memory_limits(cls, value: object, info: ValidationInfo) -> str:
+        return parse_docker_memory_limit_env(value, (info.field_name or "memory_limit").upper())
+
+    @model_validator(mode="after")
+    def validate_step7_monitoring_settings(self) -> "Settings":
+        """Validate Step 7 monitoring settings and reject weak non-empty monitoring secrets."""
+        pg_pw = self.postgres_exporter_password.get_secret_value()
+        if pg_pw.strip():
+            validate_monitoring_secret_value(
+                pg_pw, "POSTGRES_EXPORTER_PASSWORD", required=True
+            )
+        gf_pw = self.grafana_admin_password.get_secret_value()
+        if gf_pw.strip():
+            validate_monitoring_secret_value(
+                gf_pw, "GRAFANA_ADMIN_PASSWORD", required=True
+            )
+        return self
+
+    def validate_monitoring_credentials(
+        self,
+        *,
+        require_postgres_exporter: bool = False,
+        require_grafana_admin: bool = False,
+    ) -> None:
+        """Enforce non-empty strong secrets when monitoring components are activated."""
+        validate_monitoring_secret_value(
+            self.postgres_exporter_password.get_secret_value(),
+            "POSTGRES_EXPORTER_PASSWORD",
+            required=require_postgres_exporter,
+        )
+        validate_monitoring_secret_value(
+            self.grafana_admin_password.get_secret_value(),
+            "GRAFANA_ADMIN_PASSWORD",
+            required=require_grafana_admin,
+        )
 
     @property
     def step6_safety_ceilings(self) -> QuotaPolicyDefaults:

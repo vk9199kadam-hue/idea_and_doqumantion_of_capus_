@@ -1,0 +1,180 @@
+{
+  "uid": "vk-gateway-inference",
+  "title": "VK Campus AI - 03 AI Gateway & Tokens",
+  "tags": [
+    "vk-campus",
+    "gateway",
+    "tokens"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "editable": false,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Gateway Request Rate by Auth & Model",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (auth_method, model, status_class) (rate(vk_gateway_requests_total[5m]))",
+          "legendFormat": "{{auth_method}} / {{model}} ({{status_class}})",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Gateway Inference p95 Duration (s)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(vk_gateway_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{model}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Billed Tokens/sec by Model & Type",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (model, token_type) (rate(vk_gateway_tokens_total[5m]))",
+          "legendFormat": "{{model}} ({{token_type}})",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Upstream Gateway Errors by Backend",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (backend, error_type) (rate(vk_gateway_upstream_errors_total[5m]))",
+          "legendFormat": "{{backend}}: {{error_type}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    }
+  ]
+}

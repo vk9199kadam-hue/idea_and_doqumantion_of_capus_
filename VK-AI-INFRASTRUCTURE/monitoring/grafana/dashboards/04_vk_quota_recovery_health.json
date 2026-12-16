@@ -1,0 +1,349 @@
+{
+  "uid": "vk-quota-recovery",
+  "title": "VK Campus AI - 04 Quota & Recovery Health",
+  "tags": [
+    "vk-campus",
+    "quota",
+    "recovery"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "editable": false,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Quota Outbox Pending",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "vk_quota_outbox_pending",
+          "legendFormat": "Pending",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Quota Outbox Dead-Letter",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "vk_quota_outbox_dead_letter",
+          "legendFormat": "Dead-Letter",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "UNKNOWN Inference Requests",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "vk_inference_requests_unknown",
+          "legendFormat": "UNKNOWN",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "In-Flight & Stale Requests",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "vk_inference_requests_in_flight",
+          "legendFormat": "In-Flight",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "vk_inference_requests_stale",
+          "legendFormat": "Stale",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Quota Decisions by Auth Method & Outcome",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (auth_method, outcome) (rate(vk_quota_decisions_total[5m]))",
+          "legendFormat": "{{auth_method}}: {{outcome}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Outbox Backlog Age & Worker Health",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "vk_quota_outbox_oldest_pending_age_seconds",
+          "legendFormat": "Oldest Pending Age (s)",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "time() - vk_quota_worker_last_iteration_timestamp_seconds",
+          "legendFormat": "Time Since Worker Tick (s)",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Quota Settlements & Reconciliations",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vk-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (settlement_type, outcome) (rate(vk_quota_settlements_total[5m]))",
+          "legendFormat": "{{settlement_type}} ({{outcome}})",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vk-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (result) (rate(vk_quota_reconciliations_total[15m]))",
+          "legendFormat": "reconcile: {{result}}",
+          "range": true,
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    }
+  ]
+}

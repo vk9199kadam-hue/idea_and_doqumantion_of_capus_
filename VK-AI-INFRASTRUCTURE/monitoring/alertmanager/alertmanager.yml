@@ -1,0 +1,13 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: "vk-local-null"
+  group_by: ["alertname", "category", "severity"]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+
+receivers:
+  # Air-gapped default local receiver (zero external webhook/SMTP credentials).
+  - name: "vk-local-null"

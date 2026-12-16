@@ -32,6 +32,7 @@ from app.core.config import Settings, get_settings
 from app.database.session import get_db_session
 from app.models.api_keys import ApiKey, ApiKeyStatus, ApiKeyTier
 from app.models.auth import AuditOutcome, User
+from app.services.metrics import record_auth_event
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +179,7 @@ async def _handle_failed_api_key_attempt(
     )
     if not fail_decision.allowed:
         if fail_decision.degraded:
+            record_auth_event(auth_type="api_key", outcome="unavailable")
             await _record_gateway_auth_audit(
                 db,
                 request=request,
@@ -188,6 +190,7 @@ async def _handle_failed_api_key_attempt(
                 details={"reason": fail_decision.reason},
             )
             return _unavailable_api_key_error()
+        record_auth_event(auth_type="api_key", outcome="throttled")
         await _record_gateway_auth_audit(
             db,
             request=request,
@@ -202,6 +205,10 @@ async def _handle_failed_api_key_attempt(
         )
         return _throttled_api_key_error(fail_decision.retry_after_seconds)
 
+    record_auth_event(
+        auth_type="api_key",
+        outcome="blocked" if outcome == "blocked" else "failure",
+    )
     await _record_gateway_auth_audit(
         db,
         request=request,
@@ -309,6 +316,7 @@ async def resolve_gateway_caller(
     )
     if not pre_limit.allowed:
         if pre_limit.degraded:
+            record_auth_event(auth_type="api_key", outcome="unavailable")
             await _record_gateway_auth_audit(
                 db,
                 request=request,
@@ -319,6 +327,7 @@ async def resolve_gateway_caller(
                 details={"reason": pre_limit.reason},
             )
             raise _unavailable_api_key_error()
+        record_auth_event(auth_type="api_key", outcome="throttled")
         await _record_gateway_auth_audit(
             db,
             request=request,
@@ -429,6 +438,7 @@ async def resolve_gateway_caller(
             )
         allowed_models = _compute_tier1_allowed_models(record, settings)
         await _touch_api_key_last_used(db, key_id=record.id, now=now)
+        record_auth_event(auth_type="api_key", outcome="success")
         await _record_gateway_auth_audit(
             db,
             request=request,
@@ -495,6 +505,7 @@ async def resolve_gateway_caller(
 
         allowed_models = _compute_tier2_allowed_models(record, owner, settings)
         await _touch_api_key_last_used(db, key_id=record.id, now=now)
+        record_auth_event(auth_type="api_key", outcome="success")
         await _record_gateway_auth_audit(
             db,
             request=request,

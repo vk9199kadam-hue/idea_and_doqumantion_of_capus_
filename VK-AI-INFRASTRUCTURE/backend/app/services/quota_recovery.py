@@ -49,6 +49,11 @@ from app.services.quota_engine import (
     settle_quota,
 )
 from app.services.quota_policy import EffectiveQuotaScopePolicy
+from app.services.metrics import (
+    record_quota_reconciliation,
+    record_quota_settlement,
+    record_quota_worker_iteration,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -885,6 +890,7 @@ async def process_pending_outbox_batch(
             outbox.published_at = ts
             outbox.last_error_type = None
             stats["published"] += 1
+            record_quota_settlement(settlement_type="outbox_retry", outcome="success")
         else:
             outbox.attempt_count = int(outbox.attempt_count) + 1
             outbox.last_error_type = (res.conflict_reason or res.status.value)[:64]
@@ -892,6 +898,7 @@ async def process_pending_outbox_batch(
                 outbox.status = QuotaOutboxStatus.DEAD_LETTER.value
                 outbox.next_retry_at = None
                 stats["dead_letter"] += 1
+                record_quota_settlement(settlement_type="outbox_retry", outcome="dead_letter")
             else:
                 backoff = min(
                     settings.quota_outbox_retry_max_seconds,
@@ -899,6 +906,7 @@ async def process_pending_outbox_batch(
                 )
                 outbox.next_retry_at = ts + timedelta(seconds=backoff)
                 stats["retried"] += 1
+                record_quota_settlement(settlement_type="outbox_retry", outcome="retried")
 
     await db.commit()
     return stats
@@ -1015,6 +1023,7 @@ async def sweep_stale_inference_requests(
                     )
                 )
             summary["refunded_pre_inference"] += 1
+            record_quota_settlement(settlement_type="stale_pre_inference", outcome="success")
         else:
             # Ambiguous post-transmission worker/timeout expiry -> UNKNOWN (never auto-refund!)
             row.status = InferenceRequestState.UNKNOWN.value
@@ -1064,6 +1073,7 @@ async def sweep_stale_inference_requests(
                         namespace=namespace,
                     )
             summary["marked_unknown"] += 1
+            record_quota_settlement(settlement_type="stale_post_inference", outcome="success")
 
     await db.commit()
     return summary
@@ -1094,6 +1104,7 @@ async def rebuild_redis_quotas_from_postgres(
     clean_ns = _ns_prefix(namespace)
 
     if redis_client is None:
+        record_quota_reconciliation(result="redis_unavailable")
         return RebuildReport(
             executed=False,
             reason="redis_unavailable",
@@ -1112,6 +1123,7 @@ async def rebuild_redis_quotas_from_postgres(
     try:
         acquired = await redis_client.set(lock_key, lock_token, nx=True, px=lock_ttl_ms)
         if not acquired:
+            record_quota_reconciliation(result="skipped_lock_busy")
             return RebuildReport(
                 executed=False,
                 reason="reconcile_lock_busy",
@@ -1374,6 +1386,7 @@ async def rebuild_redis_quotas_from_postgres(
             )
             await db.commit()
 
+        record_quota_reconciliation(result="executed")
         return RebuildReport(
             executed=True,
             reason="ok",
@@ -1386,6 +1399,7 @@ async def rebuild_redis_quotas_from_postgres(
         )
     except RedisError as exc:
         logger.warning("Redis rebuild failed (%s).", type(exc).__name__)
+        record_quota_reconciliation(result="redis_error")
         return RebuildReport(
             executed=False,
             reason="redis_error",
@@ -1432,11 +1446,13 @@ class QuotaBackgroundWorkers:
                 try:
                     await sweep_stale_inference_requests(db, redis, settings=settings)
                     await process_pending_outbox_batch(db, redis, settings=settings)
+                    record_quota_worker_iteration(succeeded=True)
                 finally:
                     await db_gen.aclose()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                record_quota_worker_iteration(succeeded=False)
                 logger.warning("Quota background worker iteration skipped (%s).", type(exc).__name__)
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=interval)

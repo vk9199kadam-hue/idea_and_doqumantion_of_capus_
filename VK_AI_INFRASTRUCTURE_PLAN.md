@@ -344,9 +344,9 @@ During the free college trial, VK will track four real-world baselines:
 
 ---
 
-## 11. Implemented Steps 1–6 Alignment & Deviations from Initial v1.0 Blueprint
+## 11. Implemented Steps 1–7 Alignment & Deviations from Initial v1.0 Blueprint
 
-The core Steps 1–6 control-plane foundation has been implemented under `VK-AI-INFRASTRUCTURE/`. While the architectural trust boundaries (`Nginx -> FastAPI -> LiteLLM -> Inference Engine`), multi-network isolation, and PostgreSQL + Redis durable quota model match this blueprint, the actual implementation reflects the following concrete refinements:
+The Steps 1–7 control-plane, quota, and observability implementation has been completed under `VK-AI-INFRASTRUCTURE/`. While the architectural trust boundaries (`Nginx -> FastAPI -> LiteLLM -> Inference Engine`), multi-network isolation, and PostgreSQL + Redis durable quota model match this blueprint, the actual implementation reflects the following concrete refinements:
 
 | Blueprint Item | Actual Verified Implementation (Steps 1–6) |
 |---|---|
@@ -355,6 +355,7 @@ The core Steps 1–6 control-plane foundation has been implemented under `VK-AI-
 | Request Auth Headers | Portal & management endpoints accept `Authorization: Bearer <JWT>` (+ CSRF cookie/header for browser cookie mode). Inference (`/api/v1/chat/completions`) accepts either `Bearer <JWT>` or `X-API-Key`, returning HTTP `401 conflicting_credentials` if both are sent. |
 | Database Tables (`0004_quota_and_usage_ledger`) | Implemented as `quota_policies`, `inference_requests` (with PL/pgSQL transition trigger), immutable append-only `usage_ledger_events` (non-double-counted reasoning tokens), and `quota_outbox_events` (`FOR UPDATE SKIP LOCKED` + dead-letter + versioned epoch rebuild). |
 | Laptop Validation Backend | Local dev validates against deterministic `mock_llm` (`--profile laptop`) and optional pinned `ollama` `qwen3.5:2b` (`--profile laptop-demo`). Production `vLLM` + `Qwen4-35B-A3B` (`--profile nvidia`) remains hardware-gated behind Step 3B.1 server audit. |
-| Stage 1 Pending Services | Prometheus/Grafana/exporters on `monitoring_net` and live college GPU deployment remain deferred until dedicated Step 7 / Step 3B execution; Stage 2 (RAG/`Qdrant`, MCP, `AVer`) remains deferred. |
+| Monitoring & Observability (Step 7) | Implemented via opt-in `docker-compose.monitoring.yml` (`--profile monitoring`) with **Alternative B Atomic Textfile Metrics** (`FastAPI :rw -> vk_metrics_data -> read-only metrics_bridge :ro -> Prometheus`), `alertmanager`, isolated `postgres_exporter`/`redis_exporter` (`vk_monitoring_user`, `0005_monitoring_role_grants`), `25` alert rules, `5` Grafana dashboards behind Option A proxy-session auth (`/grafana/`), extended `/admin/system`, and GPU-gated `dcgm_exporter` (`--profile nvidia --profile monitoring`). |
+| Stage 1 Pending Hardware/External Scope | Live college NVIDIA GPU (`vLLM` + `Qwen4-35B-A3B` + `dcgm_exporter` runtime benchmark) remains hardware-gated behind Step 3B.1 server audit; Stage 2 (RAG/`Qdrant`, MCP, `AVer`) remains deferred. |
 
-For complete verified operational, API, schema, and test evidence through Step 6, refer to `VK-AI-INFRASTRUCTURE/docs/VK_STEP6_FINAL_COMPLETION_REPORT.md`.
+For complete verified operational, API, schema, observability, and test evidence through Step 7, refer to `VK-AI-INFRASTRUCTURE/docs/VK_STEP7_FINAL_COMPLETION_REPORT.md` (and `VK-AI-INFRASTRUCTURE/docs/VK_STEP6_FINAL_COMPLETION_REPORT.md` for Step 6).

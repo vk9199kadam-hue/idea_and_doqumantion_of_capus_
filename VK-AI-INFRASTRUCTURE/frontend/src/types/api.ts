@@ -119,8 +119,54 @@ export interface AuditLogsPage {
   page_size: number;
 }
 
+export type ServiceHealthStatus =
+  | "healthy"
+  | "degraded"
+  | "unavailable"
+  | "disabled"
+  | "unknown";
+
+export interface ServiceStatusEntry {
+  name: string;
+  status: ServiceHealthStatus;
+  category: "core" | "inference" | "monitoring";
+  reason?: string | null;
+  latency_ms?: number | null;
+}
+
+export interface QuotaRecoveryOverview {
+  outbox_pending: number;
+  outbox_dead_letter: number;
+  outbox_oldest_pending_age_seconds: number;
+  inference_unknown: number;
+  inference_in_flight: number;
+  inference_stale: number;
+  worker_last_iteration_at?: string | null;
+  last_reconciliation_at?: string | null;
+  last_reconciliation_outcome?: string | null;
+}
+
+export interface MetricsCollectionOverview {
+  enabled: boolean;
+  status: ServiceHealthStatus;
+  freshness_limit_seconds: number;
+  file_exists: boolean;
+  file_age_seconds?: number | null;
+  last_success_at?: string | null;
+  last_error?: string | null;
+  failure_count: number;
+}
+
+export interface GrafanaSessionResponse {
+  status: string;
+  expires_in: number;
+  grafana_path: string;
+}
+
 export interface AdminSystemOverview {
   status: string;
+  health_status?: "healthy" | "degraded" | "unavailable";
+  last_checked_at?: string;
   postgres: string;
   redis: string;
   litellm: string;
@@ -129,6 +175,13 @@ export interface AdminSystemOverview {
   total_users: number;
   active_users: number;
   active_refresh_sessions: number;
+  degraded_reasons?: string[];
+  core_services?: ServiceStatusEntry[];
+  inference_backends?: ServiceStatusEntry[];
+  monitoring_services?: ServiceStatusEntry[];
+  quota_recovery?: QuotaRecoveryOverview;
+  metrics_collection?: MetricsCollectionOverview;
+  grafana_launch_path?: string;
 }
 
 export type ApiKeyTier = "tier1" | "tier2";

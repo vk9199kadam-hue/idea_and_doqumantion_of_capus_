@@ -15,6 +15,10 @@ from app.auth.csrf import (
     generate_csrf_token,
     verify_cookie_csrf,
 )
+from app.auth.grafana_proxy import (
+    GRAFANA_PROXY_COOKIE_NAME,
+    GRAFANA_PROXY_COOKIE_PATH,
+)
 from app.auth.dependencies import (
     Step4APIError,
     get_allowed_models_for_user,
@@ -55,6 +59,7 @@ from app.schemas.auth import (
     TokenAuthResponse,
     UserPublicResponse,
 )
+from app.services.metrics import record_auth_event
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 _optional_bearer = HTTPBearer(auto_error=False)
@@ -119,6 +124,12 @@ def _clear_auth_cookies(response: Response, settings: Settings) -> None:
         samesite="lax",
         secure=settings.auth_cookie_secure,
     )
+    response.delete_cookie(
+        key=GRAFANA_PROXY_COOKIE_NAME,
+        path=GRAFANA_PROXY_COOKIE_PATH,
+        samesite="lax",
+        secure=settings.auth_cookie_secure,
+    )
 
 
 def _request_id(request: Request) -> str:
@@ -147,6 +158,7 @@ async def login(
         settings=settings,
     )
     if not limit_decision.allowed:
+        record_auth_event(auth_type="login", outcome="throttled")
         await write_audit_log(
             db,
             event_type="login_throttled",
@@ -170,6 +182,7 @@ async def login(
     pwd_svc = password_service_from_settings(settings)
 
     if user is None:
+        record_auth_event(auth_type="login", outcome="failure")
         pwd_svc.verify_dummy(payload.password)
         await record_failed_login_attempt(
             redis_client,
@@ -195,6 +208,7 @@ async def login(
 
     now = datetime.now(timezone.utc)
     if user.locked_until is not None and user.locked_until > now:
+        record_auth_event(auth_type="login", outcome="throttled")
         retry_after = max(1, int((user.locked_until - now).total_seconds()))
         await write_audit_log(
             db,
@@ -216,6 +230,7 @@ async def login(
         )
 
     if not pwd_svc.verify_password(payload.password, user.password_hash):
+        record_auth_event(auth_type="login", outcome="failure")
         redis_recorded = await record_failed_login_attempt(
             redis_client,
             client_ip=client_ip,
@@ -262,6 +277,7 @@ async def login(
         )
 
     if not user.is_active or user.is_locked:
+        record_auth_event(auth_type="login", outcome="blocked")
         await write_audit_log(
             db,
             event_type="login_failed",
@@ -308,6 +324,7 @@ async def login(
             settings=settings,
         )
 
+    record_auth_event(auth_type="login", outcome="success")
     return TokenAuthResponse(
         access_token=pair.access_token,
         expires_in=pair.expires_in,
@@ -336,6 +353,7 @@ async def refresh_session_token(
         try:
             verify_cookie_csrf(request, settings)
         except CSRFValidationError as exc:
+            record_auth_event(auth_type="refresh", outcome="blocked")
             raise Step4APIError(
                 status_code=status.HTTP_403_FORBIDDEN,
                 error_type="csrf_failed",
@@ -345,6 +363,7 @@ async def refresh_session_token(
     elif payload and payload.refresh_token:
         raw_token = payload.refresh_token
     else:
+        record_auth_event(auth_type="refresh", outcome="failure")
         raise Step4APIError(
             status_code=status.HTTP_401_UNAUTHORIZED,
             error_type="unauthorized",
@@ -361,6 +380,7 @@ async def refresh_session_token(
             settings=settings,
         )
     except RefreshReuseDetectedError as exc:
+        record_auth_event(auth_type="refresh", outcome="blocked")
         _clear_auth_cookies(response, settings)
         raise Step4APIError(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -368,6 +388,7 @@ async def refresh_session_token(
             message=str(exc),
         ) from exc
     except AuthenticationError as exc:
+        record_auth_event(auth_type="refresh", outcome="failure")
         if using_cookie:
             _clear_auth_cookies(response, settings)
         raise Step4APIError(
@@ -390,6 +411,7 @@ async def refresh_session_token(
             settings=settings,
         )
 
+    record_auth_event(auth_type="refresh", outcome="success")
     return TokenAuthResponse(
         access_token=pair.access_token,
         expires_in=pair.expires_in,
@@ -446,6 +468,7 @@ async def logout(
         request_id=_request_id(request),
     )
     _clear_auth_cookies(response, settings)
+    record_auth_event(auth_type="logout", outcome="success")
     return AuthActionStatusResponse(status="logged_out", revoked_sessions=1)
 
 
@@ -474,6 +497,7 @@ async def logout_all(
         request_id=_request_id(request),
     )
     _clear_auth_cookies(response, settings)
+    record_auth_event(auth_type="logout_all", outcome="success")
     return AuthActionStatusResponse(status="logged_out_all", revoked_sessions=revoked_count)
 
 
@@ -502,12 +526,14 @@ async def change_password(
 
     pwd_svc = password_service_from_settings(settings)
     if not pwd_svc.verify_password(payload.current_password, user.password_hash):
+        record_auth_event(auth_type="password_change", outcome="failure")
         raise Step4APIError(
             status_code=status.HTTP_400_BAD_REQUEST,
             error_type="invalid_current_password",
             message="Current password is incorrect.",
         )
     if payload.current_password == payload.new_password:
+        record_auth_event(auth_type="password_change", outcome="failure")
         raise Step4APIError(
             status_code=status.HTTP_400_BAD_REQUEST,
             error_type="weak_password",
@@ -517,6 +543,7 @@ async def change_password(
     try:
         validate_password_policy(payload.new_password, user.email)
     except PasswordPolicyError as exc:
+        record_auth_event(auth_type="password_change", outcome="failure")
         raise Step4APIError(
             status_code=status.HTTP_400_BAD_REQUEST,
             error_type="weak_password",
@@ -539,4 +566,5 @@ async def change_password(
         request_id=_request_id(request),
     )
     _clear_auth_cookies(response, settings)
+    record_auth_event(auth_type="password_change", outcome="success")
     return AuthActionStatusResponse(status="password_changed", revoked_sessions=revoked_count)

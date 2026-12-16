@@ -82,6 +82,26 @@ services:
       retries: 10
       start_period: 300s
 
+  dcgm_exporter:
+    # NOTE: Image tag must be replaced with an immutable @sha256 digest after
+    # Step 3B.1 hardware audit on the college GPU server.
+    # Placed in docker-compose.nvidia.yml under profiles: ["monitoring"] so it
+    # activates ONLY when BOTH nvidia overlay and --profile monitoring are enabled.
+    image: ${DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:3.3.9-3.6.1-ubuntu22.04}
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    networks:
+      - monitoring_net
+    cpus: ${DCGM_EXPORTER_CPU_LIMIT:-0.50}
+    mem_limit: ${DCGM_EXPORTER_MEMORY_LIMIT:-256m}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
 volumes:
   vk_vllm_models:
   vk_vllm_cache:

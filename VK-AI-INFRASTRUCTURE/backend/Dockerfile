@@ -19,7 +19,9 @@ COPY app ./app
 COPY tests ./tests
 COPY tests_track3a_live ./tests_track3a_live
 
-RUN chown -R vkapp:vkapp /app
+RUN mkdir -p /var/lib/vk-metrics \
+    && chown -R vkapp:vkapp /app /var/lib/vk-metrics \
+    && chmod 0755 /var/lib/vk-metrics
 
 USER vkapp
 

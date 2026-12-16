@@ -1,0 +1,204 @@
+# =============================================================================
+# VK Organization — VK-AI-INFRASTRUCTURE Step 7.2 Monitoring Overlay
+# Alternative B: FastAPI (:rw) -> vk_metrics_data -> metrics_bridge (:ro) -> Prometheus
+# Usage (opt-in only via --profile monitoring):
+#   docker compose -f docker-compose.yml -f docker-compose.monitoring.yml \
+#     --profile laptop --profile monitoring up -d --wait
+# =============================================================================
+
+services:
+  postgres:
+    networks:
+      - postgres_exporter_net
+
+  redis:
+    networks:
+      - redis_exporter_net
+
+  fastapi:
+    volumes:
+      - vk_metrics_data:/var/lib/vk-metrics:rw
+
+  frontend:
+    networks:
+      - grafana_net
+
+  metrics_bridge:
+    build:
+      context: ./monitoring/metrics_bridge
+      dockerfile: Dockerfile
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      METRICS_FILE_PATH: ${METRICS_FILE_PATH:-/var/lib/vk-metrics/metrics.prom}
+      METRICS_FRESHNESS_SECONDS: ${METRICS_FRESHNESS_SECONDS:-30}
+      METRICS_BIND_HOST: ${METRICS_BIND_HOST:-0.0.0.0}
+      METRICS_INTERNAL_PORT: ${METRICS_INTERNAL_PORT:-9101}
+    volumes:
+      - vk_metrics_data:/var/lib/vk-metrics:ro
+    networks:
+      - monitoring_net
+    cpus: ${METRICS_BRIDGE_CPU_LIMIT:-0.10}
+    mem_limit: ${METRICS_BRIDGE_MEMORY_LIMIT:-32m}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request, urllib.error, sys\ntry:\n r=urllib.request.urlopen('http://127.0.0.1:9101/metrics', timeout=2)\n sys.exit(0 if r.status==200 else 1)\nexcept urllib.error.HTTPError as e:\n sys.exit(0 if e.code==503 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  postgres_exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter@sha256:38606faa38c54787525fb0ff2fd6b41b4cfb75d455c1df294927c5f611699b17
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATA_SOURCE_URI: postgres:5432/${POSTGRES_DB:-vk_ai_db}?sslmode=disable
+      DATA_SOURCE_USER: ${POSTGRES_EXPORTER_USER:-vk_monitoring_user}
+      DATA_SOURCE_PASS: ${POSTGRES_EXPORTER_PASSWORD:?POSTGRES_EXPORTER_PASSWORD is required}
+    networks:
+      - postgres_exporter_net
+      - monitoring_net
+    cpus: ${POSTGRES_EXPORTER_CPU_LIMIT:-0.25}
+    mem_limit: ${POSTGRES_EXPORTER_MEMORY_LIMIT:-128m}
+    healthcheck:
+      test: ["CMD", "/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9187/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  redis_exporter:
+    image: oliver006/redis_exporter@sha256:dbd410eb9255016c9440b40b8fa18872fdf0e7972d06fc1df8d5b120d35efe05
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    networks:
+      - redis_exporter_net
+      - monitoring_net
+    cpus: ${REDIS_EXPORTER_CPU_LIMIT:-0.25}
+    mem_limit: ${REDIS_EXPORTER_MEMORY_LIMIT:-96m}
+    # Scratch image has no /bin/sh, wget, or curl; scrape health is verified via Prometheus up{job="redis_exporter"} == 1.
+
+  alertmanager:
+    image: prom/alertmanager@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - vk_alertmanager_data:/alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.listen-address=0.0.0.0:9093
+    networks:
+      - monitoring_net
+    cpus: ${ALERTMANAGER_CPU_LIMIT:-0.25}
+    mem_limit: ${ALERTMANAGER_MEMORY_LIMIT:-128m}
+    healthcheck:
+      test: ["CMD", "/bin/wget", "-q", "--spider", "http://127.0.0.1:9093/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  prometheus:
+    image: prom/prometheus@sha256:69f5241418838263316593f7274a304b095c40bcf22e57272865da91bd60a8ac
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    depends_on:
+      metrics_bridge:
+        condition: service_healthy
+      postgres_exporter:
+        condition: service_healthy
+      alertmanager:
+        condition: service_healthy
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - vk_prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-15d}
+      - --web.listen-address=0.0.0.0:9090
+    networks:
+      - monitoring_net
+    cpus: ${PROMETHEUS_CPU_LIMIT:-0.50}
+    mem_limit: ${PROMETHEUS_MEMORY_LIMIT:-512m}
+    healthcheck:
+      test: ["CMD", "/bin/wget", "-q", "--spider", "http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  grafana:
+    image: grafana/grafana@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-vk_grafana_admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_PROXY_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_SERVER_ROOT_URL: "http://127.0.0.1:3001/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+    volumes:
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - vk_grafana_data:/var/lib/grafana
+    networks:
+      - monitoring_net
+      - grafana_net
+    cpus: ${GRAFANA_CPU_LIMIT:-0.50}
+    mem_limit: ${GRAFANA_MEMORY_LIMIT:-384m}
+    healthcheck:
+      test: ["CMD", "/usr/bin/wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 240s
+
+networks:
+  postgres_exporter_net:
+    driver: bridge
+    internal: true
+  redis_exporter_net:
+    driver: bridge
+    internal: true
+  grafana_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  vk_metrics_data:
+  vk_prometheus_data:
+  vk_grafana_data:
+  vk_alertmanager_data:

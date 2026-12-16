@@ -203,9 +203,9 @@ Execute Phase 0 (Windows, WSL2, Docker Desktop, Docker Compose v2, Git, and disk
 
 ---
 
-## Part 5: Verified Milestones Implemented Through Step 6 (Steps 1–6)
+## Part 5: Verified Milestones Implemented Through Step 7 (Steps 1–7)
 
-Steps 1 through 6 have been implemented and verified inside `VK-AI-INFRASTRUCTURE/` on the laptop development stack (`--profile laptop` + optional `--profile laptop-demo`):
+Steps 1 through 7 have been implemented and verified inside `VK-AI-INFRASTRUCTURE/` on the laptop development stack (`--profile laptop` + optional `--profile laptop-demo` + `--profile monitoring`):
 
 1. **Step 1 — Infrastructure Foundation (`0001_initial_foundation`):** Pinned `postgres:16-alpine`, `redis:7-alpine`, non-root FastAPI control plane, least-privilege `vk_app_user` runtime DB credentials vs `vk_migrator` migrations, and `/health/*` endpoints.
 2. **Step 2 — LiteLLM Gateway:** Internal `litellm` proxy (`gateway_net`, dedicated `litellm_db` on `litellm_db_net`), deterministic `mock_llm`, zero-retry normalized FastAPI client, virtual-key model allowlists, and dual-DB `scripts/backup.sh`.
@@ -218,4 +218,9 @@ Steps 1 through 6 have been implemented and verified inside `VK-AI-INFRASTRUCTUR
    - **Durable Lifecycle, Outbox & Recovery:** PostgreSQL `quota_policies`, `inference_requests` state-transition trigger, immutable `usage_ledger_events`, transactional `quota_outbox_events` (`FOR UPDATE SKIP LOCKED` worker + exponential backoff + `dead_letter`), stale-lease sweeper (`RESERVED` pre-inference refund vs `INFERENCE_RUNNING` -> `UNKNOWN`), and epoch-versioned concurrency-safe Redis rebuild (`rebuild_redis_quotas_from_postgres`).
    - **APIs & Quota UI:** Quota-integrated `/api/v1/chat/completions` (missing-usage `UNKNOWN` guard, `429` / `409` / `503`), `/api/v1/user/usage`, `/api/v1/user/api-keys/{key_id}/usage`, `/api/v1/admin/quotas/*`, `/api/v1/admin/usage/summary`, `/api/v1/portal/overview` (`quota_engine_status`), and React `/usage` + `/admin/quotas` views.
    - **Reference Report:** See `VK-AI-INFRASTRUCTURE/docs/VK_STEP6_FINAL_COMPLETION_REPORT.md` for complete architecture, schema, API contracts, verification counts, and current limitations.
-   - **Still Postponed / Next Steps:** Step 3 Track 3B GPU hardware execution, monitoring stack (`monitoring_net` / Prometheus / Grafana), RAG (`Qdrant` + embeddings), MCP services, and `AVer`.
+7. **Step 7 — Monitoring, Observability & Operations (`0005_monitoring_role_grants`, Phases 7.1–7.5):**
+   - **Database & Security Foundation:** Least-privilege inherited `pg_monitor` role (`vk_monitoring_user`) with zero app-table read access, dedicated internal `postgres_exporter_net`, `redis_exporter_net`, `grafana_net`, and zero published monitoring host ports.
+   - **Alternative B Atomic Textfile Metrics & Bridge:** Isolated `VkMetricsRegistry` + `MetricsAtomicWriter` writing `/var/lib/vk-metrics/metrics.prom` (`0644`, `fsync` + `os.replace`) read by non-root `read_only` `metrics_bridge` (`vk_metrics_data:ro`), guaranteeing zero `monitoring_net -> fastapi:8000` L3 reachability.
+   - **Alerting, Grafana & Admin Overview UI:** `Prometheus` (`5/5` targets `up`), `Alertmanager` (`25` verified alert rules), Option A two-gate `/grafana/` access (CSRF-minted `HttpOnly` `vk_grafana_proxy_session` + separate Grafana login + `5` provisioned dashboards), extended `/api/v1/admin/system/overview` & React `AdminSystemPage.tsx`, and `259` passing backend tests (`0` failed/skipped) + `10` frontend Vitest tests.
+   - **Reference Reports:** See `VK-AI-INFRASTRUCTURE/docs/VK_STEP7_FINAL_COMPLETION_REPORT.md` and `VK-AI-INFRASTRUCTURE/docs/VK_STEP7_IMPLEMENTATION_NOTES.md`.
+   - **Still Postponed / Next Steps:** Step 3 Track 3B GPU hardware execution (`vLLM` + `Qwen4` + `dcgm_exporter` runtime benchmark), RAG (`Qdrant` + embeddings), MCP services, and `AVer`.

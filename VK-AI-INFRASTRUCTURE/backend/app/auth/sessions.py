@@ -400,6 +400,13 @@ async def revoke_single_session(
             jti=access_claims.jti,
             exp_timestamp=access_claims.exp,
         )
+    from app.auth.grafana_proxy import revoke_grafana_proxy_sessions_for_auth
+
+    await revoke_grafana_proxy_sessions_for_auth(
+        redis_client,
+        session_id=target_session.id if target_session is not None else session_id,
+        family_id=target_session.family_id if target_session is not None else None,
+    )
 
 
 async def revoke_all_user_sessions(
@@ -443,5 +450,11 @@ async def revoke_all_user_sessions(
             redis_client,
             jti=access_claims.jti,
             exp_timestamp=access_claims.exp,
+        )
+        from app.auth.grafana_proxy import revoke_grafana_proxy_sessions_for_auth
+
+        await revoke_grafana_proxy_sessions_for_auth(
+            redis_client,
+            session_id=access_claims.session_id,
         )
     return revoked_count

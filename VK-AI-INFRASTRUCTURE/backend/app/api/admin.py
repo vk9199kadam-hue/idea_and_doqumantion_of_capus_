@@ -1,6 +1,10 @@
 """Admin-only user lifecycle, session control, audit log, and system overview endpoints."""
 
+import asyncio
 from datetime import datetime, timezone
+from pathlib import Path
+import time
+from typing import Literal
 import uuid
 from fastapi import APIRouter, Depends, Query, Request, status
 import httpx
@@ -30,9 +34,18 @@ from app.schemas.admin import (
     AdminUsersPageResponse,
     AuditLogItemResponse,
     AuditLogsPageResponse,
+    MetricsCollectionOverview,
+    QuotaRecoveryOverview,
+    ServiceHealthStatus,
+    ServiceStatusEntry,
 )
 from app.schemas.auth import AuthActionStatusResponse
 from app.redis.client import check_redis_health
+from app.services.metrics import (
+    collect_runtime_metrics_snapshot,
+    get_metrics_registry,
+    get_metrics_writer_state,
+)
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 _admin_dep = require_roles("admin")
@@ -532,15 +545,75 @@ async def list_audit_logs(
     )
 
 
-async def _check_litellm_health(settings: Settings) -> str:
-    url = f"{settings.litellm_base_url.rstrip('/')}/health/liveliness"
-    timeout = min(2.0, float(settings.health_check_timeout_seconds))
+async def _probe_http_endpoint(
+    url: str, timeout: float
+) -> tuple[bool, float | None, str | None]:
+    started = time.perf_counter()
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.get(url)
-        return "up" if resp.status_code == 200 else "down"
-    except Exception:
-        return "down"
+        latency = round((time.perf_counter() - started) * 1000.0, 2)
+        if resp.status_code == 200:
+            return True, latency, None
+        return False, latency, f"http_{resp.status_code}"
+    except Exception as exc:
+        latency = round((time.perf_counter() - started) * 1000.0, 2)
+        return False, latency, type(exc).__name__
+
+
+async def _check_litellm_health(settings: Settings) -> str:
+    url = f"{settings.litellm_base_url.rstrip('/')}/health/liveliness"
+    timeout = min(2.0, float(settings.health_check_timeout_seconds))
+    ok, _, _ = await _probe_http_endpoint(url, timeout)
+    return "up" if ok else "down"
+
+
+def _inspect_metrics_collection(
+    settings: Settings, now: datetime
+) -> MetricsCollectionOverview:
+    writer_state = get_metrics_writer_state()
+    freshness = max(1, int(settings.metrics_freshness_seconds))
+    if not settings.metrics_enabled:
+        return MetricsCollectionOverview(
+            enabled=False,
+            status="disabled",
+            freshness_limit_seconds=freshness,
+            file_exists=False,
+            file_age_seconds=None,
+            last_success_at=writer_state.last_success_at,
+            last_error=writer_state.last_error,
+            failure_count=writer_state.failure_count,
+        )
+
+    metrics_path = Path(settings.metrics_file_path)
+    file_exists = False
+    file_age: float | None = None
+    try:
+        st = metrics_path.stat()
+        file_exists = st.st_size > 0
+        file_age = round(max(0.0, now.timestamp() - float(st.st_mtime)), 2)
+    except OSError:
+        file_exists = False
+        file_age = None
+
+    writer_status: ServiceHealthStatus
+    if not file_exists:
+        writer_status = "unavailable"
+    elif writer_state.last_error is not None or (file_age is not None and file_age > freshness):
+        writer_status = "degraded"
+    else:
+        writer_status = "healthy"
+
+    return MetricsCollectionOverview(
+        enabled=True,
+        status=writer_status,
+        freshness_limit_seconds=freshness,
+        file_exists=file_exists,
+        file_age_seconds=file_age,
+        last_success_at=writer_state.last_success_at,
+        last_error=writer_state.last_error,
+        failure_count=writer_state.failure_count,
+    )
 
 
 @router.get("/system/overview", response_model=AdminSystemOverviewResponse)
@@ -549,19 +622,50 @@ async def get_system_overview(
     db: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_settings),
 ) -> AdminSystemOverviewResponse:
-    """Return sanitized infrastructure readiness and active user/session summary."""
+    """Return sanitized infrastructure readiness, monitoring state, quota recovery, and user counts."""
+    now = datetime.now(timezone.utc)
+    timeout = min(2.0, max(0.5, float(settings.health_check_timeout_seconds)))
+    allowed_models = sorted(settings.parsed_allowed_gateway_models)
+    demo_mode = "vk-demo-qwen35" in allowed_models
+
+    pg_started = time.perf_counter()
     postgres_status = "down"
+    pg_latency_ms: float | None = None
     try:
         if (await db.execute(text("SELECT 1"))).scalar_one() == 1:
             postgres_status = "up"
+        pg_latency_ms = round((time.perf_counter() - pg_started) * 1000.0, 2)
     except Exception:
         postgres_status = "down"
+        pg_latency_ms = round((time.perf_counter() - pg_started) * 1000.0, 2)
 
-    redis_ok = await check_redis_health(max(2.0, settings.health_check_timeout_seconds))
+    redis_started = time.perf_counter()
+
+    async def _probe_redis() -> tuple[bool, float | None]:
+        ok = await check_redis_health(max(2.0, settings.health_check_timeout_seconds))
+        return ok, round((time.perf_counter() - redis_started) * 1000.0, 2)
+
+    async def _disabled_ollama() -> tuple[bool, float | None, str | None]:
+        return False, None, "laptop_demo_profile_inactive"
+
+    litellm_url = f"{settings.litellm_base_url.rstrip('/')}/health/liveliness"
+    (
+        (redis_ok, redis_latency_ms),
+        (litellm_ok, litellm_latency_ms, litellm_reason),
+        (mock_llm_ok, mock_llm_latency_ms, mock_llm_reason),
+        (ollama_ok, ollama_latency_ms, ollama_reason),
+    ) = await asyncio.gather(
+        _probe_redis(),
+        _probe_http_endpoint(litellm_url, timeout),
+        _probe_http_endpoint("http://mock_llm:8001/health", timeout),
+        _probe_http_endpoint("http://ollama:11434/api/tags", timeout)
+        if demo_mode
+        else _disabled_ollama(),
+    )
+
     redis_status = "up" if redis_ok else "down"
-    litellm_status = await _check_litellm_health(settings)
+    litellm_status = "up" if litellm_ok else "down"
 
-    now = datetime.now(timezone.utc)
     total_users = int((await db.execute(select(func.count(User.id)))).scalar_one() or 0)
     active_users = int(
         (
@@ -581,25 +685,193 @@ async def get_system_overview(
         or 0
     )
 
-    deployment_mode = (
-        "laptop-demo"
-        if "vk-demo-qwen35" in settings.parsed_allowed_gateway_models
-        else settings.app_env
+    runtime_snapshot = await collect_runtime_metrics_snapshot(settings, db=db, now=now)
+    last_reconcile = (
+        await db.execute(
+            select(AuthAuditLog.created_at, AuthAuditLog.outcome)
+            .where(AuthAuditLog.event_type == "quota_reconciliation_completed")
+            .order_by(AuthAuditLog.created_at.desc())
+            .limit(1)
+        )
+    ).first()
+
+    worker_ts = float(
+        get_metrics_registry().quota_worker_last_iteration_timestamp_seconds._value.get() or 0.0
     )
+    worker_last_dt = (
+        datetime.fromtimestamp(worker_ts, tz=timezone.utc) if worker_ts > 0 else None
+    )
+
+    quota_recovery = QuotaRecoveryOverview(
+        outbox_pending=runtime_snapshot.outbox_pending,
+        outbox_dead_letter=runtime_snapshot.outbox_dead_letter,
+        outbox_oldest_pending_age_seconds=runtime_snapshot.outbox_oldest_pending_age_seconds,
+        inference_unknown=runtime_snapshot.inference_unknown,
+        inference_in_flight=runtime_snapshot.inference_in_flight,
+        inference_stale=runtime_snapshot.inference_stale,
+        worker_last_iteration_at=worker_last_dt,
+        last_reconciliation_at=last_reconcile[0] if last_reconcile else None,
+        last_reconciliation_outcome=last_reconcile[1] if last_reconcile else None,
+    )
+    metrics_collection = _inspect_metrics_collection(settings, now)
+
+    core_services = [
+        ServiceStatusEntry(
+            name="PostgreSQL",
+            status="healthy" if postgres_status == "up" else "unavailable",
+            category="core",
+            reason=None if postgres_status == "up" else "postgres_unreachable",
+            latency_ms=pg_latency_ms,
+        ),
+        ServiceStatusEntry(
+            name="Redis",
+            status="healthy" if redis_ok else "unavailable",
+            category="core",
+            reason=None if redis_ok else "redis_unreachable",
+            latency_ms=redis_latency_ms,
+        ),
+        ServiceStatusEntry(
+            name="LiteLLM Gateway",
+            status="healthy" if litellm_ok else "unavailable",
+            category="core",
+            reason=litellm_reason,
+            latency_ms=litellm_latency_ms,
+        ),
+    ]
+
+    inference_backends = [
+        ServiceStatusEntry(
+            name="Mock LLM Backend",
+            status="healthy" if mock_llm_ok else "unavailable",
+            category="inference",
+            reason=mock_llm_reason,
+            latency_ms=mock_llm_latency_ms,
+        ),
+        ServiceStatusEntry(
+            name="Ollama Demo Backend",
+            status=(
+                "healthy"
+                if demo_mode and ollama_ok
+                else ("unavailable" if demo_mode else "disabled")
+            ),
+            category="inference",
+            reason=ollama_reason,
+            latency_ms=ollama_latency_ms if demo_mode else None,
+        ),
+        ServiceStatusEntry(
+            name="NVIDIA vLLM Backend",
+            status="unknown" if settings.vk_gpu_monitoring_enabled else "disabled",
+            category="inference",
+            reason=(
+                "metrics_collected_via_monitoring_net"
+                if settings.vk_gpu_monitoring_enabled
+                else "hardware_gated_nvidia_profile_inactive"
+            ),
+        ),
+    ]
+
+    isolated_status: ServiceHealthStatus = (
+        "unknown" if settings.metrics_enabled else "disabled"
+    )
+    isolated_reason = (
+        "isolated_on_monitoring_net"
+        if settings.metrics_enabled
+        else "monitoring_disabled"
+    )
+    monitoring_services = [
+        ServiceStatusEntry(
+            name="FastAPI Metrics Writer",
+            status=metrics_collection.status,
+            category="monitoring",
+            reason=metrics_collection.last_error
+            or (None if metrics_collection.status == "healthy" else "metrics_file_missing_or_stale"),
+        ),
+        ServiceStatusEntry(
+            name="Metrics Bridge",
+            status=isolated_status,
+            category="monitoring",
+            reason=isolated_reason,
+        ),
+        ServiceStatusEntry(
+            name="Prometheus",
+            status=isolated_status,
+            category="monitoring",
+            reason=isolated_reason,
+        ),
+        ServiceStatusEntry(
+            name="Alertmanager",
+            status=isolated_status,
+            category="monitoring",
+            reason=isolated_reason,
+        ),
+        ServiceStatusEntry(
+            name="Grafana",
+            status="unknown" if settings.metrics_enabled else "disabled",
+            category="monitoring",
+            reason="isolated_on_grafana_net" if settings.metrics_enabled else "monitoring_disabled",
+        ),
+        ServiceStatusEntry(
+            name="PostgreSQL Exporter",
+            status=isolated_status,
+            category="monitoring",
+            reason=isolated_reason,
+        ),
+        ServiceStatusEntry(
+            name="Redis Exporter",
+            status=isolated_status,
+            category="monitoring",
+            reason=isolated_reason,
+        ),
+    ]
+
+    degraded_reasons: list[str] = []
+    if postgres_status != "up":
+        degraded_reasons.append("postgresql_unavailable")
+    if not redis_ok:
+        degraded_reasons.append("redis_unavailable")
+    if not litellm_ok:
+        degraded_reasons.append("litellm_unavailable")
+    if not mock_llm_ok:
+        degraded_reasons.append("mock_llm_unavailable")
+    if demo_mode and not ollama_ok:
+        degraded_reasons.append("ollama_unavailable")
+    if metrics_collection.enabled and metrics_collection.status != "healthy":
+        degraded_reasons.append(f"metrics_writer_{metrics_collection.status}")
+    if quota_recovery.outbox_dead_letter > 0:
+        degraded_reasons.append("quota_outbox_dead_letter_present")
+    if quota_recovery.inference_unknown > 0:
+        degraded_reasons.append("inference_unknown_requests_present")
+
+    deployment_mode = "laptop-demo" if demo_mode else settings.app_env
     overall_status = (
         "ready"
         if (postgres_status == "up" and redis_status == "up" and litellm_status == "up")
         else "degraded"
     )
+    if postgres_status != "up" or not redis_ok:
+        health_status: Literal["healthy", "degraded", "unavailable"] = "unavailable"
+    elif degraded_reasons:
+        health_status = "degraded"
+    else:
+        health_status = "healthy"
 
     return AdminSystemOverviewResponse(
         status=overall_status,
+        health_status=health_status,
+        last_checked_at=now,
         postgres=postgres_status,
         redis=redis_status,
         litellm=litellm_status,
         deployment_mode=deployment_mode,
-        allowed_gateway_models=sorted(settings.parsed_allowed_gateway_models),
+        allowed_gateway_models=allowed_models,
         total_users=total_users,
         active_users=active_users,
         active_refresh_sessions=active_sessions,
+        degraded_reasons=degraded_reasons,
+        core_services=core_services,
+        inference_backends=inference_backends,
+        monitoring_services=monitoring_services,
+        quota_recovery=quota_recovery,
+        metrics_collection=metrics_collection,
+        grafana_launch_path="/grafana/",
     )

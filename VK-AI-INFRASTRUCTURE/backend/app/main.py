@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import logging
+import time
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -14,6 +15,7 @@ from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.gateway_dev import router as gateway_dev_router
 from app.api.health import router as health_router
+from app.api.monitoring import router as monitoring_router
 from app.api.portal import router as portal_router
 from app.api.usage import router as usage_router
 from app.api.user_api_keys import router as user_api_keys_router
@@ -22,6 +24,12 @@ from app.core.config import get_settings
 from app.database.session import close_db, init_db
 from app.redis.client import close_redis, init_redis
 from app.services.llm_gateway import close_gateway_client, init_gateway_client
+from app.services.metrics import (
+    MetricsBackgroundWriter,
+    collect_and_write_metrics_once,
+    get_metrics_registry,
+    record_http_request,
+)
 from app.services.quota_recovery import QuotaBackgroundWorkers
 
 
@@ -42,14 +50,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings.validate_production_cookie_security()
     settings.validate_production_hmac_security()
     settings.validate_step6_quota_settings()
+    settings.validate_step7_monitoring_settings()
     init_db(settings)
     init_redis(settings)
     init_gateway_client(settings)
     quota_workers = QuotaBackgroundWorkers()
     quota_workers.start()
+    metrics_writer = MetricsBackgroundWriter()
+    if settings.metrics_enabled:
+        await collect_and_write_metrics_once(settings)
+        metrics_writer.start(settings)
     try:
         yield
     finally:
+        await metrics_writer.stop()
         await quota_workers.stop()
         await close_gateway_client()
         await close_redis()
@@ -62,6 +76,7 @@ def create_app() -> FastAPI:
     _ = settings.parsed_trusted_proxy_networks
     settings.validate_production_cookie_security()
     settings.validate_step6_quota_settings()
+    settings.validate_step7_monitoring_settings()
     application = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
@@ -79,7 +94,25 @@ def create_app() -> FastAPI:
 
     @application.middleware("http")
     async def _auth_no_store_headers(request: Request, call_next) -> Response:
-        response = await call_next(request)
+        registry = get_metrics_registry()
+        started = time.perf_counter()
+        status_code = 500
+        registry.http_requests_in_progress.inc()
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+        finally:
+            registry.http_requests_in_progress.dec()
+            route_obj = request.scope.get("route")
+            route_tmpl = getattr(route_obj, "path", None)
+            record_http_request(
+                method=request.method,
+                route_template=route_tmpl,
+                status_code=status_code,
+                duration_seconds=time.perf_counter() - started,
+                registry=registry,
+            )
+
         path = request.url.path
         if (
             path.startswith("/api/v1/auth")
@@ -88,6 +121,7 @@ def create_app() -> FastAPI:
             or path.startswith("/api/v1/user/usage")
             or path.startswith("/api/v1/admin/quotas")
             or path.startswith("/api/v1/admin/usage")
+            or path.startswith("/api/v1/admin/monitoring")
         ):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
@@ -112,6 +146,7 @@ def create_app() -> FastAPI:
     application.include_router(portal_router)
     application.include_router(chat_router)
     application.include_router(admin_router)
+    application.include_router(monitoring_router)
     application.include_router(admin_api_keys_router)
     application.include_router(admin_quotas_router)
     application.include_router(user_api_keys_router)

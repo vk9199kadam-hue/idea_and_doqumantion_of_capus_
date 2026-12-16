@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import re
+import time
 import uuid
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
@@ -22,6 +23,13 @@ from app.schemas.gateway import (
     GatewayErrorResponse,
 )
 from app.services.llm_gateway import GatewayError, invoke_chat_completion
+from app.services.metrics import (
+    record_billed_tokens,
+    record_gateway_request,
+    record_gateway_upstream_error,
+    record_quota_decision,
+    record_quota_settlement,
+)
 from app.services.quota_engine import (
     QuotaDecisionStatus,
     build_quota_headers_from_snapshots,
@@ -102,12 +110,20 @@ async def create_chat_completion(
     settings: Settings = Depends(get_settings),
 ) -> GatewayChatResponse | JSONResponse:
     """Authenticate caller (JWT or Tier 1/2 X-API-Key), enforce RBAC + atomic quota, and proxy to LiteLLM."""
+    gw_started = time.perf_counter()
     client_ip = resolve_client_ip(request, settings)
     user_agent = request.headers.get("User-Agent")
     raw_request_id = request.headers.get("X-Request-ID") or body.request_id
     if raw_request_id is not None:
         request_id = raw_request_id.strip()
         if not _SAFE_REQUEST_ID_RE.fullmatch(request_id):
+            record_gateway_request(
+                auth_method=caller.auth_method,
+                model=body.model,
+                status_code=status.HTTP_400_BAD_REQUEST,
+                duration_seconds=time.perf_counter() - gw_started,
+                allowed_models=settings.parsed_allowed_gateway_models,
+            )
             raise Step4APIError(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 error_type="invalid_request_id",
@@ -130,6 +146,13 @@ async def create_chat_completion(
             details={"reason": "must_change_password", "model": body.model, **caller_meta},
         )
         await db.commit()
+        record_gateway_request(
+            auth_method=caller.auth_method,
+            model=body.model,
+            status_code=status.HTTP_403_FORBIDDEN,
+            duration_seconds=time.perf_counter() - gw_started,
+            allowed_models=settings.parsed_allowed_gateway_models,
+        )
         raise Step4APIError(
             status_code=status.HTTP_403_FORBIDDEN,
             error_type="password_change_required",
@@ -150,6 +173,13 @@ async def create_chat_completion(
             details={"reason": "model_not_in_deployment", "model": body.model, **caller_meta},
         )
         await db.commit()
+        record_gateway_request(
+            auth_method=caller.auth_method,
+            model=body.model,
+            status_code=status.HTTP_400_BAD_REQUEST,
+            duration_seconds=time.perf_counter() - gw_started,
+            allowed_models=deployed_models,
+        )
         raise Step4APIError(
             status_code=status.HTTP_400_BAD_REQUEST,
             error_type="invalid_model",
@@ -174,6 +204,13 @@ async def create_chat_completion(
             details={"reason": block_reason, "model": body.model, **caller_meta},
         )
         await db.commit()
+        record_gateway_request(
+            auth_method=caller.auth_method,
+            model=body.model,
+            status_code=status.HTTP_403_FORBIDDEN,
+            duration_seconds=time.perf_counter() - gw_started,
+            allowed_models=deployed_models,
+        )
         raise Step4APIError(
             status_code=status.HTTP_403_FORBIDDEN,
             error_type="model_forbidden",
@@ -271,6 +308,13 @@ async def create_chat_completion(
             details={"reason": "duplicate_request_id", "model": body.model, **caller_meta},
         )
         await db.commit()
+        record_gateway_request(
+            auth_method=caller.auth_method,
+            model=body.model,
+            status_code=status.HTTP_409_CONFLICT,
+            duration_seconds=time.perf_counter() - gw_started,
+            allowed_models=deployed_models,
+        )
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
             content={
@@ -294,11 +338,19 @@ async def create_chat_completion(
     )
 
     if reservation.status == QuotaDecisionStatus.DUPLICATE_REQUEST:
+        record_quota_decision(auth_method=caller.auth_method, outcome="duplicate_request")
         await mark_request_rejected_quota(
             db,
             request_id=request_id,
             error_type="duplicate_request_id",
             now=now,
+        )
+        record_gateway_request(
+            auth_method=caller.auth_method,
+            model=body.model,
+            status_code=status.HTTP_409_CONFLICT,
+            duration_seconds=time.perf_counter() - gw_started,
+            allowed_models=deployed_models,
         )
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
@@ -313,6 +365,7 @@ async def create_chat_completion(
         )
 
     if reservation.status == QuotaDecisionStatus.REDIS_UNAVAILABLE:
+        record_quota_decision(auth_method=caller.auth_method, outcome="degraded_unavailable")
         if settings.quota_fail_closed:
             await mark_request_rejected_quota(
                 db,
@@ -332,6 +385,13 @@ async def create_chat_completion(
                 details={"model": body.model, "fail_closed": True, **caller_meta},
             )
             await db.commit()
+            record_gateway_request(
+                auth_method=caller.auth_method,
+                model=body.model,
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                duration_seconds=time.perf_counter() - gw_started,
+                allowed_models=deployed_models,
+            )
             return JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={
@@ -348,6 +408,8 @@ async def create_chat_completion(
         res_day = fallback_day.isoformat()
         res_month = fallback_month
     elif not reservation.allowed:
+        dim_outcome = f"rejected_{reservation.rejected_dimension or 'quota'}"
+        record_quota_decision(auth_method=caller.auth_method, outcome=dim_outcome)
         error_type = (
             "rate_limit_exceeded"
             if reservation.rejected_dimension in {"rpm", "tpm"}
@@ -391,6 +453,13 @@ async def create_chat_completion(
             },
         )
         await db.commit()
+        record_gateway_request(
+            auth_method=caller.auth_method,
+            model=body.model,
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            duration_seconds=time.perf_counter() - gw_started,
+            allowed_models=deployed_models,
+        )
         return JSONResponse(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             content={
@@ -413,6 +482,7 @@ async def create_chat_completion(
             headers=headers_429,
         )
     else:
+        record_quota_decision(auth_method=caller.auth_method, outcome="allowed")
         res_epoch = reservation.epoch
         res_day = reservation.quota_day
         res_month = reservation.quota_month
@@ -441,6 +511,10 @@ async def create_chat_completion(
         gateway_resp = await invoke_chat_completion(gateway_req, settings)
     except GatewayError as exc:
         fail_now = datetime.now(timezone.utc)
+        record_gateway_upstream_error(
+            backend="litellm",
+            error_type="ambiguous_unknown" if exc.ambiguous_upstream_outcome else exc.error_type,
+        )
         if exc.ambiguous_upstream_outcome:
             await mark_request_unknown_transactionally(
                 db,
@@ -449,6 +523,7 @@ async def create_chat_completion(
                 client_ip=client_ip,
                 now=fail_now,
             )
+            record_quota_settlement(settlement_type="unknown_ambiguous", outcome="success")
         else:
             _, _, fail_outbox, _ = await settle_zero_token_failure_transactionally(
                 db,
@@ -460,12 +535,16 @@ async def create_chat_completion(
                 quota_month=res_month,
                 now=fail_now,
             )
-            await apply_outbox_event_to_redis(
+            applied = await apply_outbox_event_to_redis(
                 db,
                 redis,
                 outbox=fail_outbox,
                 settings=settings,
                 now=fail_now,
+            )
+            record_quota_settlement(
+                settlement_type="failed_zero_token",
+                outcome="success" if applied else "retried",
             )
 
         await write_audit_log(
@@ -485,6 +564,13 @@ async def create_chat_completion(
             },
         )
         await db.commit()
+        record_gateway_request(
+            auth_method=caller.auth_method,
+            model=body.model,
+            status_code=exc.status_code,
+            duration_seconds=time.perf_counter() - gw_started,
+            allowed_models=deployed_models,
+        )
         error_payload = GatewayErrorResponse(
             error=GatewayErrorDetail(
                 type=exc.error_type,
@@ -532,12 +618,32 @@ async def create_chat_completion(
     )
     await db.commit()
 
-    await apply_outbox_event_to_redis(
+    applied_done = await apply_outbox_event_to_redis(
         db,
         redis,
         outbox=outbox,
         settings=settings,
         now=done_now,
+    )
+    record_quota_settlement(
+        settlement_type="completed",
+        outcome="success" if applied_done else "retried",
+    )
+    record_billed_tokens(
+        auth_method=caller.auth_method,
+        model=gateway_resp.model or body.model,
+        input_tokens=gateway_resp.usage.prompt_tokens,
+        output_tokens=gateway_resp.usage.completion_tokens,
+        reasoning_tokens=gateway_resp.usage.reasoning_tokens,
+        total_tokens=ledger.total_tokens,
+        allowed_models=deployed_models,
+    )
+    record_gateway_request(
+        auth_method=caller.auth_method,
+        model=gateway_resp.model or body.model,
+        status_code=status.HTTP_200_OK,
+        duration_seconds=time.perf_counter() - gw_started,
+        allowed_models=deployed_models,
     )
     snapshots = [
         await read_scope_quota_snapshot(redis, scope=s, now=done_now)

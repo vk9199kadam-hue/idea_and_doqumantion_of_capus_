@@ -15,6 +15,7 @@ from app.core.config import Settings, get_settings
 from app.database.session import get_db_session
 from app.models.auth import User, UserRole
 from app.redis.client import get_redis_client
+from app.services.metrics import record_auth_event
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -62,6 +63,7 @@ async def get_current_context(
 ) -> AuthenticatedContext:
     """Validate Bearer JWT, Redis blacklist, user status/tv, and PostgreSQL sid session state."""
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+        record_auth_event(auth_type="jwt", outcome="failure")
         raise Step4APIError(
             status_code=status.HTTP_401_UNAUTHORIZED,
             error_type="unauthorized",
@@ -71,19 +73,23 @@ async def get_current_context(
 
     redis_client = get_optional_redis()
     try:
-        return await validate_access_token_session(
+        ctx = await validate_access_token_session(
             db,
             redis_client,
             token=credentials.credentials,
             settings=settings,
         )
+        record_auth_event(auth_type="jwt", outcome="success")
+        return ctx
     except AuthServiceUnavailableError as exc:
+        record_auth_event(auth_type="jwt", outcome="unavailable")
         raise Step4APIError(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             error_type="auth_backend_unavailable",
             message=str(exc),
         ) from exc
     except AuthenticationError as exc:
+        record_auth_event(auth_type="jwt", outcome="failure")
         raise Step4APIError(
             status_code=status.HTTP_401_UNAUTHORIZED,
             error_type="unauthorized",
@@ -99,6 +105,7 @@ def require_roles(*allowed_roles: UserRole) -> Callable[..., AuthenticatedContex
         ctx: AuthenticatedContext = Depends(get_current_context),
     ) -> AuthenticatedContext:
         if ctx.user.role not in allowed_roles:
+            record_auth_event(auth_type="jwt", outcome="blocked")
             raise Step4APIError(
                 status_code=status.HTTP_403_FORBIDDEN,
                 error_type="forbidden",
